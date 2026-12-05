@@ -1,0 +1,59 @@
+{
+  "meta": {
+    "model": "cnn",
+    "steps": 975,
+    "warmup": 10,
+    "repeats": 1,
+    "global_batch": 256,
+    "load_balance": true,
+    "straggler": 0.0,
+    "epochs": 5,
+    "lr": 0.05,
+    "momentum": 0.9,
+    "mode": "local",
+    "threads_per_worker": 2,
+    "net_mbps": 1000.0,
+    "net_latency_ms": null,
+    "platform": "Windows-11-10.0.26300-SP0",
+    "torch": "2.15.0+cpu",
+    "started": "2026-12-06 03:58:03"
+  },
+  "runs": [
+    {
+      "strategy": "ring",
+      "workers": 1,
+      "repeat": 0,
+      "load_balance": true,
+      "straggler": 0.0,
+      "threads_per_worker": 2,
+      "net_mbps": 1000.0,
+      "net_latency_ms": null,
+      "step_ms_median": 390.35900007002056,
+      "compute_ms_median": 312.21979996189475,
+      "comm_ms_median": 1.563600031659007,
+      "comm_fraction": 0.004983055291296891,
+      "samples_per_s": 655.8065779297519,
+      "final_loss": 1.158752679824829,
+      "accuracy": 0.6012,
+      "run_dir": "runs\\bench\\ring-n1-r0\\20261206-035803-ring"
+    },
+    {
+      "strategy": "ring",
+      "workers": 4,
+      "repeat": 0,
+      "load_balance": true,
+      "straggler": 0.0,
+      "threads_per_worker": 2,
+      "net_mbps": 1000.0,
+      "net_latency_ms": null,
+      "step_ms_median": 175.02329987473786,
+      "compute_ms_median": 126.81950000114739,
+      "comm_ms_median": 43.32799999974668,
+      "comm_fraction": 0.25464964221936265,
+      "samples_per_s": 1462.6624008530077,
+      "final_loss": 1.1448898743838072,
+      "accuracy": 0.6026,
+      "run_dir": "runs\\bench\\ring-n4-r0\\20261206-040457-ring"
+    }
+  ]
+}

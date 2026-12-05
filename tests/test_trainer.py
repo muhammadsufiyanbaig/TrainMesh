@@ -94,6 +94,36 @@ def test_negative_max_restarts_rejected(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_invalid_local_threads_rejected_before_run_dir(tmp_path):
+    for bad in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="local_threads"):
+            _trainer(tmp_path).fit(local_workers=1, local_threads=bad)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_local_threads_requires_local_workers(tmp_path):
+    with pytest.raises(ValueError, match="local_threads"):
+        _trainer(tmp_path).fit(token="t", local_threads=2)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_local_threads_passed_to_every_attempt(tmp_path, monkeypatch):
+    from trainmesh.errors import TrainingAborted
+
+    spawned: list = []
+    _stub_spawn(monkeypatch, spawned)
+    fake = _fake_coordinator(TrainingAborted("x"))
+
+    class SpawningCoordinator(fake):
+        def __init__(self, job, **kw):
+            super().__init__(job, **kw)
+            kw["on_listening"](12345)
+
+    monkeypatch.setattr(trainer_mod, "Coordinator", SpawningCoordinator)
+    _trainer(tmp_path).fit(local_workers=3, max_restarts=1, local_threads=2)
+    assert [s[3] for s in spawned] == [2, 2]
+
+
 def _fake_coordinator(fail_with, save_ckpt=False, write_step=True):
     from trainmesh.coordinator.checkpoint import Checkpoint, save_checkpoint
 
@@ -121,8 +151,8 @@ def _fake_coordinator(fail_with, save_ckpt=False, write_step=True):
 def _stub_spawn(monkeypatch, spawned):
     import trainmesh.sim.local as local_mod
 
-    def fake_spawn(n, host, port, token, slowdowns=None):
-        spawned.append((n, token, slowdowns))
+    def fake_spawn(n, host, port, token, slowdowns=None, threads_per_worker=None):
+        spawned.append((n, token, slowdowns, threads_per_worker))
         return []
 
     monkeypatch.setattr(local_mod, "spawn_local_workers", fake_spawn)

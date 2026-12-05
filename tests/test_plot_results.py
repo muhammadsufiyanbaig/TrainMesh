@@ -1,4 +1,26 @@
-from benchmarks.plot_results import karp_flatt_table, plot_all
+import json
+
+from benchmarks.plot_results import (karp_flatt_table, plot_all, plot_loss_with_restart,
+                                     plot_straggler)
+
+
+def test_plot_straggler_writes_png(tmp_path):
+    lb = {"runs": [{"step_ms_median": 120.0}]}
+    nolb = {"runs": [{"step_ms_median": 300.0}]}
+    p = plot_straggler(lb, nolb, tmp_path / "f")
+    assert p.name == "straggler.png" and p.stat().st_size > 0
+
+
+def test_plot_loss_with_restart_writes_png(tmp_path):
+    ev = [{"event": "run_start"}]
+    ev += [{"event": "step_summary", "global_step": s, "loss": 2.0 - 0.1 * s} for s in range(6)]
+    ev += [{"event": "restart", "restart": 1, "from_step": 4, "workers": 2, "reason": "x"},
+           {"event": "run_start"}]
+    ev += [{"event": "step_summary", "global_step": s, "loss": 2.0 - 0.1 * s} for s in range(4, 10)]
+    m = tmp_path / "metrics.jsonl"
+    m.write_text("\n".join(json.dumps(e) for e in ev) + "\n", encoding="utf-8")
+    p = plot_loss_with_restart(m, tmp_path / "f")
+    assert p.name == "loss_restart.png" and p.stat().st_size > 0
 
 
 def _results():

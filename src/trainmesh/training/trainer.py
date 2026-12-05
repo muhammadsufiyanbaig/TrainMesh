@@ -153,6 +153,7 @@ class Trainer:
         join_timeout: float | None = None,
         local_slowdowns: Sequence[float] | None = None,
         max_restarts: int = 0,
+        local_threads: int | None = None,
     ) -> nn.Module:
         # parent_process() is only set once a spawned child's target starts; while spawn
         # re-imports the main script, `_inheriting` is True instead (same flag the stdlib uses).
@@ -166,6 +167,13 @@ class Trainer:
         if isinstance(max_restarts, bool) or not isinstance(max_restarts, int) \
                 or max_restarts < 0:
             raise ValueError(f"max_restarts must be an int >= 0, got {max_restarts!r}")
+
+        if local_threads is not None:
+            if isinstance(local_threads, bool) or not isinstance(local_threads, int) \
+                    or local_threads < 1:
+                raise ValueError(f"local_threads must be an int >= 1, got {local_threads!r}")
+            if local_workers is None:
+                raise ValueError("local_threads only applies in sim mode (local_workers=...)")
 
         if local_workers is not None:
             if isinstance(local_workers, bool) or not isinstance(local_workers, int) \
@@ -216,7 +224,8 @@ class Trainer:
                 return self._run_once(
                     job, host=host, port=port, token=token, min_workers=min_workers,
                     local_workers=local_workers, local_slowdowns=local_slowdowns,
-                    run_dir=run_dir, ckpt=ckpt, join_timeout=join_timeout)
+                    run_dir=run_dir, ckpt=ckpt, join_timeout=join_timeout,
+                    local_threads=local_threads)
             except TrainingAborted as e:
                 if restarts >= max_restarts:
                     raise
@@ -246,7 +255,7 @@ class Trainer:
     def _run_once(
         self, job: JobSpec, *, host: str, port: int, token: str | None, min_workers: int,
         local_workers: int | None, local_slowdowns: list[float] | None, run_dir: Path,
-        ckpt: Any, join_timeout: float | None,
+        ckpt: Any, join_timeout: float | None, local_threads: int | None = None,
     ) -> nn.Module:
         """One coordinator attempt; spawns (and always stops) its own local workers."""
         procs: list = []
@@ -256,7 +265,8 @@ class Trainer:
 
             def on_listening(actual_port: int) -> None:
                 procs.extend(spawn_local_workers(
-                    local_workers, "127.0.0.1", actual_port, token, slowdowns=local_slowdowns))
+                    local_workers, "127.0.0.1", actual_port, token,
+                    threads_per_worker=local_threads, slowdowns=local_slowdowns))
 
         coordinator = Coordinator(
             job, host=host, port=port, token=token, min_workers=min_workers,

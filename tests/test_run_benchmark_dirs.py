@@ -2,7 +2,21 @@ from pathlib import Path
 
 import pytest
 
-from benchmarks.run_benchmark import _new_run_dir, _subdirs
+from benchmarks.run_benchmark import _new_run_dir, _subdirs, validate_train_flags
+
+
+def test_validate_train_flags_accepts_good_values():
+    validate_train_flags(5, 0.05, 0.9)
+    validate_train_flags(1, 0.05, 0.0)
+
+
+@pytest.mark.parametrize("epochs,lr,momentum", [
+    (0, 0.05, 0.0), (1, 0.0, 0.0), (1, -1.0, 0.0), (1, float("nan"), 0.0),
+    (1, float("inf"), 0.0), (1, 0.05, 1.0), (1, 0.05, -0.1), (1, 0.05, float("nan")),
+])
+def test_validate_train_flags_rejects_bad_values(epochs, lr, momentum):
+    with pytest.raises(ValueError):
+        validate_train_flags(epochs, lr, momentum)
 
 
 def test_new_run_dir_picks_the_one_new_dir():

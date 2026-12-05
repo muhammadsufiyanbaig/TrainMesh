@@ -1,7 +1,7 @@
 # TrainMesh: Masterplan
 
 > Build blueprint and status record for TrainMesh, derived from `TrainMesh_Project_Proposal.docx` (26 Nov 2026).
-> **v3 (6 Dec 2026):** the library code is complete and the full test suite passes (256/256).
+> **v3 (6 Dec 2026):** the library code is complete and the full test suite passes (273/273 on 6 Dec; 284 tests after the benchmark extras).
 > What remains is evaluation and communication: a real-cluster run, benchmarks, the final report and the presentation.
 > Target: everything finished before lab-exam week (around 28 Dec 2026).
 
@@ -23,13 +23,26 @@
 | Load balancing (S2) | ✅ Done | Live check: a slowed worker got batch 8 vs 24, and results matched 1 worker |
 | Async parameter server (S5) | ✅ Done | Live check: loss 1.03 → 0.34; the staleness drop works; a straggler run completes |
 | Auto-restart from checkpoint (S1-lite) | ✅ Done | Live check: a killed worker gives a restart from step 4 with 2 workers, and the result matches 1 worker |
-| Tests | ✅ 256 passed (unit + integration) | `python -m pytest -q`, 6 Dec 2026 |
+| Tests | ✅ 273 passed on the last full run; 284 collected after Task 20 (its new tests passed separately, 17/17) | `python -m pytest -q`, 6 Dec 2026 |
 | Package | ✅ Built | `dist/trainmesh-0.1.0` wheel + sdist; `twine check` PASSED |
-| Real-cluster run (2–4 PCs) | ⏳ Not started | Needs lab PCs, the firewall rule and a wired LAN (§17) |
-| Benchmarks + graphs | ⏳ Harness ready, not run | `benchmarks/run_benchmark.py`, `benchmarks/plot_results.py` |
+| Emulated cluster for one-machine benchmarks (S6-lite) | ✅ Done | Fixed threads per worker + per-node bandwidth/latency emulation. Live check at 1 Gbps: ring 48 ms vs PS 68 ms per step at N=4, matching theory |
+| Real-cluster run (2–4 PCs) | ⏳ Not started | Needs lab PCs, the firewall rule and a wired LAN (§17). Only the live demo strictly needs it now |
+| Benchmarks + graphs | ✅ Done (6 Dec, emulated cluster, one machine) | Results in `benchmarks/results/*.json`, figures in `report/figures/` (key numbers below) |
 | Final report | ⏳ Not started | Outline in §15 |
 | Presentation (PPT) + demo | ⏳ Not started | Outline in §16 |
 | PyPI release | ⏳ Optional | Depends on whether the instructor requires it (§19) |
+
+**Key benchmark results** (6 Dec 2026). Setup: emulated cluster on one Ryzen 7 PRO 6850U, 2 threads per worker, all with G = 256.
+
+| Experiment | Result |
+|---|---|
+| CIFAR CNN, emulated 1 Gbps: speedup at N = 2 / 3 / 4 | ring 1.50 / 2.01 / **2.44×**; PS 1.63 / 2.02 / 2.38×; async PS 1.60 / 2.15 / **2.54×** (efficiency 59–81%) |
+| Correctness | All sync runs (ring and PS, N = 1–4, 60 steps) ended at the same loss, 2.279189, agreeing to float32 rounding |
+| Accuracy, CIFAR CNN, 5 epochs, SGD + momentum | 1 worker: **60.1%** in 406 s. 4 workers: **60.3%** in **185 s** (2.2× less time). The small loss difference over 975 steps comes from float32 summation order, not the method |
+| MNIST MLP, emulated 100 Mbps (comm-bound) | Speedup < 1: communication is 97–99% of compute-plus-communication time in every multi-worker run (79–96% of full step time; the rest is data loading). PS step time grows 250 → 289 → 411 ms (N = 1 / 2 / 4) while ring stays 88 → 136 → 160 ms, so the PS bottleneck is visible and ring is 2.6× faster than PS at N = 4 |
+| Straggler (3 workers; one given an extra delay of 3× its compute time, so about 4× slower) | 264 ms per step with load balancing vs 712 ms without (2.7×). The balanced split was [29, 116, 111] samples |
+| Fault tolerance (MNIST MLP, 3 workers) | A worker was killed at step 4; training auto-restarted from the step-4 checkpoint with 2 workers and finished all 60 steps |
+| Karp–Flatt serial fraction (CNN, ring) | Falls 0.33 → 0.25 → 0.21 (N = 2 / 3 / 4) because the absolute overhead T(N) − T(1)/N stays about 63–66 ms. That overhead is compute inefficiency (about 52 → 37 ms) plus communication (about 17 → 41 ms); at N = 4 communication is the larger part |
 
 **How the code was built.** The code was implemented by AI coding agents (Claude), task by task from the build plan. Each task went through an independent review, and several had fix rounds. The plan, the reviews and every design ruling are recorded in the build ledger (Appendix C).
 
@@ -81,7 +94,7 @@ The scope was finalised on 5–6 Dec 2026. The core is unchanged. The Should tie
 | | S3 | Live terminal dashboard | ❌ Dropped (future work) |
 | | S4 | fp16 gradient compression | ❌ Dropped (future work) |
 | | S5 | Asynchronous parameter server with a staleness bound | ✅ Done |
-| | S6 | Network emulation in sim mode | ❌ Dropped (future work) |
+| | S6 | Network emulation in sim mode: **S6-lite**, per-node egress bandwidth and latency via env vars | ✅ Done (revived 6 Dec for one-machine benchmarks) |
 | **Could** | C1–C3 | Top-k compression, dynamic re-balancing, late join | ❌ Dropped (future work) |
 | **Won't** | | Model parallelism, TensorFlow/scikit-learn, web dashboard, TLS, Docker/cloud | Future scope |
 
@@ -147,7 +160,7 @@ Each decision states what was chosen and why. D1–D12 come from the original pl
 | D8 | **Generation numbers are kept in the protocol, but recovery is by restart (D13), not an in-place re-plan.** | Restarting from a checkpoint reuses tested code paths. In-place re-planning (full S1) is future work. |
 | D9 | **The coordinator is a single point of failure (accepted).** Resume with `fit(resume="runs/<run dir>")`. | Coordinator failover needs consensus, which is out of scope. |
 | D10 | **Compression is not implemented.** fp16 and top-k raise `NotImplementedError`. | Dropped in the scope decision (§3). The design notes still apply if they are added later: fp16 on the wire with fp32 accumulation, and top-k in PS mode only. |
-| D11 | **Mutual HMAC-SHA256 authentication, with domain separation.** | The worker unpickles the coordinator's job, so a fake coordinator would mean remote code execution. One-way auth is not enough. The 64 KiB cap stops an unauthenticated peer from forcing a 4 GiB allocation. |
+| D11 | **Mutual HMAC-SHA256 authentication, with domain separation.** | The worker unpickles the coordinator's job, so a fake coordinator would mean remote code execution. One-way auth is not enough. The 64 KiB payload cap (headers up to 1 MiB) stops an unauthenticated peer from forcing a 4 GiB allocation. Ring peers use a lighter check: PEER_HELLO is one-way with no nonce, so it can be replayed. That is acceptable only on a trusted LAN. |
 | D12 | **CPU first. Workers pick their device with `trainmesh join --device`.** `Trainer(device=...)` is reserved and currently unused. The returned model is on CPU. | Lab PCs are assumed to have no GPU. |
 | D13 | **S1-lite auto-restart.** `fit(max_restarts=K)` restarts from the latest checkpoint with one fewer worker, but only if training had started in the failed attempt (at least one `step` event). | Fixed `G` makes a restart with fewer workers mathematically equivalent (verified to 3e-8). Startup failures such as a join timeout or a dataset error are deterministic, so retrying them would only shrink the cluster for nothing. |
 | D14 | **Load balancing (S2).** Each worker profiles its own throughput at startup (10 steps on a scratch model copy); the coordinator sets `b_i ∝ throughput`. If any worker lacks a valid profile, the split is equal. | Slow machines get a smaller per-step batch, so nobody waits at the sync barrier. The math stays exact because of D6. |
@@ -157,6 +170,7 @@ Each decision states what was chosen and why. D1–D12 come from the original pl
 | D18 | **Loopback and LAN workers cannot be mixed in one job.** | A worker joined via 127.0.0.1 would be advertised as loopback to remote ring peers. That fails with a confusing timeout, so it is rejected with a clear error. |
 | D19 | **No blocking work on the coordinator's event loop.** | The first `torch.optim` call lazily imports `torch._dynamo`, which measured 2–4 s, enough to trip heartbeat liveness. |
 | D20 | **Sim mode guards.** `fit()` refuses to run in a spawned child, and a watcher fails fast if a local worker process dies. | Without a `__main__` guard on Windows, each child re-ran `fit()` and the parent hung forever (a plan defect, found in review). |
+| D21 | **Emulated cluster on one machine (S6-lite).** `fit(local_threads=N)` gives every worker the same number of threads. `TRAINMESH_NET_MBPS` / `TRAINMESH_NET_LATENCY_MS` throttle each process's egress through one per-node lock (models one NIC), with latency outside the lock. On Windows the process timer is raised to 1 ms. | Without fixed threads the 1-worker baseline was unfair. Without bandwidth limits, loopback hid the PS bottleneck. The 15.6 ms Windows timer tick reversed the ring/PS ordering until `timeBeginPeriod(1)`. Ingress is not modelled, so results are labelled an emulation. |
 
 ## 6. Public API (as built)
 
@@ -236,7 +250,8 @@ trainmesh version   # check that every machine has the same trainmesh / torch / 
 | ABORT / DONE / ERROR | C→W / both | Job aborted / finished / failure reason |
 
 **Hardening:**
-- Messages received before authentication are capped at 64 KiB, and at most 64 handshakes can run at once.
+- Before authentication, frame payloads are capped at 64 KiB (headers at 1 MiB), and at most 64 handshakes can run at once.
+- Ring peer authentication (PEER_HELLO) is one-way and has no nonce, so it can be replayed on the LAN. It is accepted under the trusted-LAN non-goal.
 - State is loaded with `torch.load(weights_only=True)`.
 - Every network wait is bounded by a timeout or a heartbeat liveness check.
 
@@ -249,7 +264,7 @@ trainmesh version   # check that every machine has the same trainmesh / torch / 
 4. Then either ring all-reduce (sum) followed by an optimizer step, or a PS push that returns new parameters.
 5. Report the metrics.
 
-**8.2 Ring all-reduce:** reduce-scatter then all-gather, with N−1 steps each; send and receive run concurrently (`asyncio.gather`). Traffic per worker is `2(N−1)/N · L`, versus `N·L` at a parameter server. Verified exact, with no deadlock, for 4M elements and N=4.
+**8.2 Ring all-reduce:** reduce-scatter then all-gather, with N−1 steps each; send and receive run concurrently (`asyncio.gather`). Traffic per worker is `2(N−1)/N · L`, versus `N·L` at a parameter server. Verified exact, with no deadlock, for 4M elements over TCP: the test suite covers N=3, and a review probe also checked N=4.
 
 **8.3 Parameter server:**
 - **Sync:** sum all N pushes, take one optimizer step, broadcast the parameters.
@@ -283,7 +298,7 @@ src/trainmesh/
   training/     trainer.py  jobspec.py  sampler.py  gradients.py
   monitor/      metrics.py
   sim/          local.py
-tests/          29 files, 256 tests (unit + `integration` marker)
+tests/          284 tests (unit + `integration` marker)
 benchmarks/     models.py  analysis.py  run_benchmark.py  plot_results.py
 examples/       mnist_sim.py  mnist_cluster.py  cifar_cluster.py
 docs/superpowers/plans/   implementation plan (Tasks 1–18)
@@ -303,7 +318,7 @@ Code finished on Sat 6 Dec, about two weeks ahead of the original Phase 3 date. 
 | Phase | Proposed dates | Work | Exit criteria |
 |---|---|---|---|
 | **A. Real-cluster smoke test** | by Thu 10 Dec | 2 lab PCs on wired LAN: same versions (`trainmesh version`), firewall rule (§17), `trainmesh join --persist`. Run sync ring, sync PS and async PS for a few steps. | Training finishes on 2 real machines; any lab blockers (admin rights, Wi-Fi only) are known early |
-| **B. Benchmarks** | by Sun 13 Dec | 1–4 workers × {ring, ps, ps-async}. B1 = MNIST MLP, B2 = CIFAR CNN. Straggler with and without load balancing. One kill-and-restart run. Then `plot_results`. | `benchmarks/results/*.json` plus figures F5–F10 in `report/figures/` |
+| **B. Benchmarks** | by Sun 13 Dec | Run on this machine as an emulated cluster (D21): 1–4 workers × {ring, ps, ps-async}. B1 = MNIST MLP, B2 = CIFAR CNN. Straggler with and without load balancing. One kill-and-restart run. Then `plot_results`. A real-LAN data point is a bonus if lab PCs become available. | `benchmarks/results/*.json` plus figures F5–F10 in `report/figures/` |
 | **C. Report** | Ch. 1–6 by Wed 16 Dec; Ch. 7–9 by Sat 19 Dec | Chapters 1–6 can start now; Chapter 7 needs Phase B numbers | Complete draft, references checked |
 | **D. Presentation** | Slides by Sat 19 Dec; rehearsal by Tue 22 Dec | Slides 1–11 and 14–16 can start now; record the backup demo video after Phase A | Deck final; one timed rehearsal with the live demo |
 | **E. Study the code** | in parallel, by Sat 19 Dec | Each member reads and runs their own modules (§11) | Each member can explain their part without notes |
@@ -324,7 +339,7 @@ The code is written, but each member must still own a part: they explain it in t
 
 ## 12. Testing (as built)
 
-- **Suite:** 256 tests; all passed on 6 Dec 2026, in about 108 s on the dev machine.
+- **Suite:** 284 tests. The last full run (273 tests, before Task 20) passed in about 103 s; the Task 20 tests passed separately.
   - All tests: `python -m pytest -q`.
   - Unit tests only: `-m "not integration"`.
   - Multi-process tests only: `-m integration`.
@@ -347,13 +362,18 @@ The code is written, but each member must still own a part: they explain it in t
 **Setup:**
 - Use the same `G` for every worker count.
 - Run 20 warm-up steps, then the timed steps, with 3 repeats.
-- Use wired Ethernet and record the link speed.
-- Sim-mode numbers prove correctness only; speedup must come from real machines.
+- **One-machine emulated cluster (D21):**
+  - use `--threads-per-worker 2`, so up to 4 workers fit on the 8 physical cores;
+  - use `--net-mbps 1000` (gigabit LAN) or `--net-mbps 100` (to show the PS bottleneck).
+  - The report must state that this is an emulation.
+- **On a real LAN:** use wired Ethernet and record the link speed.
 
 **Commands:**
 ```powershell
 # smoke (one machine, no download):
 python -m benchmarks.run_benchmark --model synthetic --local --workers 1 2 --strategies ring ps ps-async --steps 30 --warmup 5 --repeats 1 --out benchmarks/results/smoke.json
+# emulated cluster on one machine (main results):
+python -m benchmarks.run_benchmark --model cnn --local --workers 1 2 3 4 --strategies ring ps ps-async --threads-per-worker 2 --net-mbps 1000 --steps 60 --warmup 10 --repeats 1 --eval --out benchmarks/results/cnn-1g.json
 # real cluster (workers run `trainmesh join <ip>:29500 --token T --persist`):
 python -m benchmarks.run_benchmark --model cnn --host 0.0.0.0 --token T --workers 1 2 3 4 --strategies ring ps ps-async --eval --out benchmarks/results/cnn.json
 # straggler (sim): --straggler 3.0, with and without --no-load-balance
@@ -403,7 +423,7 @@ These are estimates; report whatever is measured.
 | 7 | Results and discussion | F5–F10 interpreted: speedup or none, Karp–Flatt, ring vs PS vs async, straggler, restart | After Phase B |
 | 8 | Challenges and limitations | Real bugs found and fixed (Appendix C); limitations (coordinator SPOF, trusted LAN, CPU, dropped features) | Now |
 | 9 | Conclusion and future work | Objectives vs evidence; future: full S1, fp16, top-k, dashboard, TLS | After Phase B |
-| App. A–D | User guide, protocol spec, test results (256 tests), team contributions | | Now |
+| App. A–D | User guide, protocol spec, test results (284 tests), team contributions | | Now |
 
 **Figures:**
 
@@ -504,7 +524,7 @@ Check every citation before the final draft.
 
 - [x] Library installs from the built wheel; `trainmesh join` and `trainmesh version` work
 - [x] Gradient-equivalence and N-vs-1 equivalence tests pass
-- [x] Full test suite passes (256/256, 6 Dec 2026)
+- [x] Full test suite passes (273/273 on 6 Dec; Task 20 tests 17/17)
 - [x] README covers install, quickstart, cluster setup, API, security, limitations and the fault-tolerance demo
 - [x] Kill-worker auto-restart works (sim mode, verified by test)
 - [ ] `examples/mnist_sim.py` run end to end with MNIST (examples are written; run them during Phase A/B)

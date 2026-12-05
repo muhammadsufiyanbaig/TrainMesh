@@ -6,6 +6,7 @@ import socket
 from typing import Awaitable, Callable
 
 from trainmesh.errors import ConnectionClosed
+from trainmesh.protocol import netem
 from trainmesh.protocol.framing import Frame, encode_prefix, read_frame
 from trainmesh.protocol.messages import MsgType
 
@@ -54,6 +55,11 @@ class Connection:
         view = memoryview(payload).cast("B")
         head = encode_prefix(type, header or {}, view.nbytes)
         async with self._send_lock:
+            if self.closed:
+                raise ConnectionClosed("connection is closed")
+            # Emulated NIC delay (no-op unless TRAINMESH_NET_* is set); the per-connection
+            # lock stays held, so frame order is unchanged.
+            await netem.throttle(len(head) + view.nbytes)
             if self.closed:
                 raise ConnectionClosed("connection is closed")
             try:

@@ -224,7 +224,47 @@ python -m benchmarks.run_benchmark --host 0.0.0.0 --token lab-secret --model mlp
 
 Options: `--model {synthetic,mlp,cnn}`, `--workers`, `--strategies`, `--steps`, `--warmup`, `--repeats`, `--global-batch`, `--out`, `--port`, `--eval`, `--straggler FACTOR` (sim mode: slow worker 0 by FACTOR), `--no-load-balance` (equal split). Each result row records `load_balance` and `straggler`. The `mlp` and `cnn` models download MNIST and CIFAR-10 through torchvision.
 
+Training flags: `--epochs INT` (default 1, `--steps` still caps the run), `--lr FLOAT` (0.05) and `--momentum FLOAT` (0.0); all three are recorded in `meta`. The default is one epoch of plain SGD, which cannot show that the model learns, so for an accuracy run use several epochs:
+
+```powershell
+python -m benchmarks.run_benchmark --model cnn --local --workers 4 --strategies ring --threads-per-worker 2 --net-mbps 1000 --epochs 5 --steps 975 --warmup 10 --repeats 1 --lr 0.05 --momentum 0.9 --eval --out benchmarks/results/cnn-acc.json
+```
+
+Straggler chart (run twice, once with `--straggler FACTOR` and once more with `--no-load-balance`, then compare):
+
+```powershell
+python -m benchmarks.plot_results --straggler benchmarks/results/straggler-lb.json benchmarks/results/straggler-nolb.json --out report/figures/straggler
+```
+
+Fault-tolerance demo (kills one worker around step 5, resumes from the step-4 checkpoint with fewer workers), then the loss curve with the restart marked:
+
+```powershell
+python -m benchmarks.fault_demo --model mlp --workers 3
+python -m benchmarks.plot_results --loss-restart runs/fault-demo/<run>/metrics.jsonl --out report/figures/fault
+```
+
 Run benchmarks from the repository root. Sim-mode numbers show correctness and communication patterns, not real speedup: use a wired cluster for scaling results.
+
+### Emulated cluster (one machine)
+
+Two things make plain sim-mode numbers misleading on one machine, and both have a fix:
+
+- **Unfair thread split.** By default each worker gets `cores // N` threads, so the 1-worker baseline gets all the cores and looks faster per step than it should. `fit(local_threads=K)` (benchmark flag `--threads-per-worker K`) gives every worker the same `K` threads regardless of `N`. On an 8-core machine, `2` is a good choice.
+- **Free communication.** Loopback is nearly instant, so the parameter-server bottleneck stays hidden. Setting `TRAINMESH_NET_MBPS` (egress bandwidth in Mbit/s, > 0) and `TRAINMESH_NET_LATENCY_MS` (one-way latency per frame, >= 0) makes every process behave like a node with one NIC. Spawned workers inherit these variables. A parameter server sends `N * L` bytes per step through one NIC, so it is serialized, while each ring node sends about `2 * L`.
+
+```powershell
+python -m benchmarks.run_benchmark --local --model synthetic --workers 1 2 4 --strategies ring ps --threads-per-worker 2 --net-mbps 1000 --net-latency-ms 0.2
+python -m benchmarks.run_benchmark --local --model synthetic --workers 1 2 4 --strategies ring ps --threads-per-worker 2 --net-mbps 100
+```
+
+The variables are read on every send, so they also work with your own scripts (set them before `fit`). Each result row and the `meta` record store `threads_per_worker`, `net_mbps` and `net_latency_ms`.
+
+- The model is egress only: each process is one node, and all its connections (control plane and ring) share one emulated NIC. Ingress is not modelled.
+- Results are an emulation; real-LAN numbers may differ.
+- Sub-millisecond latency cannot be represented reliably on Windows (the timer tick is raised to about 1 ms), so a latency below 1 ms is effectively about 1 ms.
+- Low bandwidth has two limits. Let `frame_time = model parameter bytes * 8 / (net_mbps * 1e6)` seconds.
+  - The coordinator's broadcast timeout is a fixed 5 s per send (`_BROADCAST_TIMEOUT` in `coordinator/registry.py`) and includes the wait for the node's egress lock. JOB_SPEC, the initial PARAMS and sync-PS broadcasts are serialized, so the last worker's send finishes after about `N * frame_time`. Keep `N * frame_time` well under 5 s. For example, a model of about 1 MB needs roughly 10 Mbit/s or more at N=4; the benchmarks' 100 to 1000 Mbit/s is safe.
+  - For the parameter server, keep `step_timeout > (N + 1) * frame_time`, and keep `dead_after` above the largest frame's transmit time, or healthy workers will look dead.
 
 ## Running tests
 
@@ -288,7 +328,7 @@ This release implements the Must tier of the plan. These features are not implem
 | S3 | Live terminal dashboard | Future work. Read `metrics.jsonl` instead |
 | S4 | fp16 gradient compression | Future work. `compression="fp16"` raises `NotImplementedError` with either strategy |
 | S5 | Asynchronous parameter server | Done. `Trainer(strategy="ps", mode="async", max_staleness=4)`; benchmarks accept `--strategies ps-async`. With `strategy="ring"` it raises `ValueError` |
-| S6 | Network emulation in sim mode | Future work |
+| S6 | Network emulation in sim mode | S6-lite done (egress bandwidth + latency via env vars) |
 | C1 | Top-k compression | Future work. `compression="topk"` raises `NotImplementedError` with `strategy="ps"`; with `strategy="ring"` it raises `ValueError` first |
 | C2, C3 | Could-tier features from [masterplan.md](masterplan.md) §3 | Future work |
 

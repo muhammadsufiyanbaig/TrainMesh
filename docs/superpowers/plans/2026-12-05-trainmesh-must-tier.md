@@ -1132,3 +1132,103 @@ Expected: `dist/trainmesh-0.1.0.tar.gz` and `dist/trainmesh-0.1.0-py3-none-any.w
     - the last `step_summary` `global_step == 11`;
     - the final params match a straight 1-worker run of 12 steps (`allclose atol=1e-5`), since the fixed `G` makes restarting with fewer workers equivalent.
 - **User command:** `& $PY -m pytest -q tests/test_trainer.py` and `& $PY -m pytest -q -m integration tests/test_sim_integration.py`
+
+---
+
+# Phase 3: Emulated cluster for one-machine benchmarks (user chose option A, 2026-12-06)
+
+**Why:** the user has no lab cluster yet and wants benchmarks on one machine (Ryzen 7 PRO 6850U, 8 physical cores, 15 GB RAM). Plain sim mode gives misleading speedup for two reasons:
+1. `cores // N` threads per worker makes the 1-worker baseline unfair.
+2. Loopback makes communication nearly free, which hides the parameter-server bottleneck (N·L at the server vs about 2L in a ring).
+
+Option A fixes both with a fixed thread count per worker and per-node bandwidth emulation (S6-lite revived for benchmarking).
+
+### Task 19: Fixed threads per worker + per-node bandwidth emulation
+
+**Files:**
+- Modify: `src/trainmesh/protocol/transport.py`, `src/trainmesh/training/trainer.py`, `benchmarks/run_benchmark.py`, `README.md`
+- Create: `src/trainmesh/protocol/netem.py`
+- Test: `tests/test_netem.py` (new), `tests/test_trainer.py`
+
+**Interfaces:**
+- **`fit(..., local_threads: int | None = None)`.** In local mode it is passed through as `spawn_local_workers(..., threads_per_worker=local_threads)`. `None` keeps today's `cores // N`. It must be an int ≥ 1 when given, and passing it without `local_workers` is a `ValueError`.
+- **`protocol/netem.py`** (per-process network emulation, configured by environment variables so that spawned workers inherit it):
+  - `TRAINMESH_NET_MBPS` (float > 0): egress bandwidth of this node in megabits per second. Unset or empty means no emulation.
+  - `TRAINMESH_NET_LATENCY_MS` (float ≥ 0, default 0): one-way latency added to every frame.
+  - `settings() -> tuple[float | None, float]` reads the environment at call time and returns `(bytes_per_second | None, latency_seconds)`. Invalid values raise `ValueError` with a clear message.
+  - `async throttle(nbytes: int) -> None`. If bandwidth is set:
+    1. acquire the **node egress lock** (one `asyncio.Lock` per running event loop, kept in a `weakref.WeakKeyDictionary` keyed by the loop, so that a lock is never reused across loops);
+    2. `await asyncio.sleep(nbytes / bytes_per_second)`;
+    3. release the lock;
+    4. then `await asyncio.sleep(latency)` **outside** the lock, because propagation delay overlaps with other sends.
+
+    If only a latency is set, it sleeps the latency. If nothing is set, it returns immediately with no awaits beyond the env check.
+  - The model is egress only: each process is one node with one NIC. All of its connections (control plane + ring) share that NIC, so a parameter server sending N·L is serialized, while each ring node sends about 2L. Document this simplification: ingress is not modelled.
+- **`Connection.send`:** after building the frame and before writing it, `await netem.throttle(prefix_len + payload_nbytes)`. This applies to every frame type. The existing per-connection send lock stays in place, and the throttle happens while that lock is held, so frame order is unchanged.
+- **Benchmark** (`run_benchmark.py`):
+  - `--threads-per-worker INT` (local mode; passes `local_threads`; recommended 2 on this machine);
+  - `--net-mbps FLOAT` and `--net-latency-ms FLOAT`, which set `os.environ` before each `fit` and restore it after;
+  - every result row and `meta` record `threads_per_worker`, `net_mbps` and `net_latency_ms`.
+- **README:** an "Emulated cluster (one machine)" section:
+  - why the fixed threads and emulated bandwidth are needed;
+  - example commands: `--threads-per-worker 2 --net-mbps 1000 --net-latency-ms 0.2` and `--net-mbps 100`;
+  - the honesty note "results are an emulation; real-LAN numbers may differ";
+  - a warning to keep `dead_after` and `step_timeout` larger than the largest frame transmit time;
+  - the roadmap row S6 becomes "S6-lite done (egress bandwidth + latency via env vars)".
+
+**Tests** (`tests/test_netem.py`; use `monkeypatch.setenv`/`delenv`; async tests via `asyncio.run`):
+- No env set: `throttle(10_000_000)` returns in under 0.05 s.
+- `TRAINMESH_NET_MBPS=8` (1 MB/s): `throttle(200_000)` takes at least 0.18 s.
+- Two concurrent throttles of 100_000 bytes each with `asyncio.gather` take at least 0.18 s in total. This shows they are serialized on the node lock.
+- Latency only (`TRAINMESH_NET_LATENCY_MS=100`): `throttle(10)` takes at least 0.09 s. Two concurrent calls take less than 0.18 s, because latency is not serialized.
+- Invalid `TRAINMESH_NET_MBPS=abc` → `ValueError`.
+- Two different event loops (two sequential `asyncio.run` calls) both work, so no lock is reused across loops.
+- End to end: with `TRAINMESH_NET_MBPS=8`, a 200_000-byte payload sent over `connection_pair` takes at least 0.18 s to arrive.
+- trainer: `fit(local_threads=0)` → `ValueError`; `fit(local_threads=2)` without `local_workers` → `ValueError`. Both must fail before any run dir is created.
+
+**User commands:**
+- `& $PY -m pytest -q tests/test_netem.py tests/test_trainer.py tests/test_transport.py`
+- smoke: `& $PY -m benchmarks.run_benchmark --model synthetic --local --workers 1 2 4 --strategies ring ps --steps 40 --warmup 5 --repeats 1 --threads-per-worker 2 --net-mbps 100 --out benchmarks/results/emu-smoke.json`
+
+### Task 20: Benchmark extras for figures F9/F10 and the accuracy run
+
+**Why:** the first benchmark runs (6 Dec) produced F5–F8, but three things are missing:
+- **F10 straggler chart:** there is no plot for it.
+- **F9 restart loss curve:** there is no reproducible kill-and-restart script.
+- **Accuracy:** `run_benchmark` is capped at 1 epoch with plain SGD (lr 0.05, no momentum), so it cannot show the model actually learns.
+
+**Files:**
+- Modify: `benchmarks/run_benchmark.py`, `benchmarks/plot_results.py`, `README.md` (Benchmarks section only)
+- Create: `benchmarks/fault_demo.py`
+- Tests: `tests/test_plot_results.py`, `tests/test_run_benchmark_dirs.py` (or a new `tests/test_bench_cli.py`)
+
+**Interfaces:**
+- **`run_benchmark.py` flags:**
+  - `--epochs INT` (default 1), `--lr FLOAT` (default 0.05) and `--momentum FLOAT` (default 0.0). All three are passed to `Trainer`/SGD and recorded in `meta`.
+  - Validation: `epochs >= 1`, `lr > 0`, `0 <= momentum < 1`, all finite.
+- **`benchmarks/fault_demo.py`.** A runnable script with a `__main__` guard. It is the reproducible fault-tolerance demo.
+  - CLI: `--model {synthetic,mlp,cnn}` (default `mlp`), `--workers` (default 3), `--steps` (default 60), `--kill-after-reads` (default 400), `--threads-per-worker` (default 2), `--net-mbps` (default 1000), `--out-dir` (default `runs/fault-demo`).
+  - It wraps the train dataset in a module-level `KillOnce(torch.utils.data.Dataset)`. That class creates a flag file and `os._exit(7)`s the first worker that reaches N reads, using the same pattern as `tests/helpers.KillOnceDataset`.
+  - Training: `Trainer(..., checkpoint_every=10, epochs=enough, max_steps=steps, load_balance=False)` and `fit(local_workers=workers, max_restarts=1, local_threads=..., join_timeout=60)`.
+  - It sets/restores the net env like `run_benchmark` does, and prints the run dir and the `restart` event.
+- **`plot_results.py`:**
+  - `plot_straggler(lb_results: dict, nolb_results: dict, out_dir) -> Path` writes `straggler.png`: a bar chart of `step_ms_median` with vs without load balancing, annotated with the ratio.
+  - `plot_loss_with_restart(metrics_path, out_dir) -> Path` writes `loss_restart.png`: the `step_summary` loss vs `global_step`, with a vertical line at each `restart` event's `from_step`, labelled "restart (N workers)". If a step appears twice after a restart, plot both attempts in different colours.
+  - CLI stays backward compatible (`python -m benchmarks.plot_results RESULTS.json --out DIR` unchanged) and adds:
+    - `--straggler LB.json NOLB.json --out DIR`
+    - `--loss-restart METRICS.jsonl --out DIR`
+- **README Benchmarks section:** add the accuracy-run command, the `fault_demo.py` command and the two new plot commands.
+
+**Tests:**
+- `plot_straggler` on synthetic dicts writes a non-empty PNG.
+- `plot_loss_with_restart` on a tmp `metrics.jsonl` (two attempts, one `restart` event) writes a non-empty PNG.
+- The flag-validation helper rejects `epochs=0`, `lr=0`, `momentum=1.0` and `nan`.
+- Do not run `fault_demo` in tests (it would kill processes and take time); a compile check only.
+
+**User commands:**
+- `& $PY -m pytest -q tests/test_plot_results.py tests/test_run_benchmark_dirs.py`
+- accuracy: `& $PY -m benchmarks.run_benchmark --model cnn --local --workers 4 --strategies ring --threads-per-worker 2 --net-mbps 1000 --epochs 5 --steps 975 --warmup 10 --repeats 1 --lr 0.05 --momentum 0.9 --eval --out benchmarks/results/cnn-acc.json`
+- fault demo: `& $PY -m benchmarks.fault_demo --model mlp --workers 3`
+- plots:
+  - `& $PY -m benchmarks.plot_results --straggler benchmarks/results/straggler-lb.json benchmarks/results/straggler-nolb.json --out report/figures/straggler`
+  - `& $PY -m benchmarks.plot_results --loss-restart runs/fault-demo/<run>/metrics.jsonl --out report/figures/fault`
