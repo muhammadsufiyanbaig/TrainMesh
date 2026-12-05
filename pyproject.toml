@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trainmesh"
+dynamic = ["version"]
+description = "Distributed data-parallel PyTorch training across LAN machines"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.1",
+    "numpy>=1.24",
+    "cloudpickle>=2.2",
+]
+
+[project.optional-dependencies]
+bench = ["torchvision", "matplotlib"]
+dev = ["pytest>=7", "build", "twine"]
+
+[project.scripts]
+trainmesh = "trainmesh.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "trainmesh._version.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["integration: end-to-end runs that spawn processes"]
+faulthandler_timeout = 120
+addopts = "-ra"
