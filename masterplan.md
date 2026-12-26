@@ -28,9 +28,9 @@
 | Emulated cluster for one-machine benchmarks (S6-lite) | ✅ Done | Fixed threads per worker + per-node bandwidth/latency emulation. Live check at 1 Gbps: ring 48 ms vs PS 68 ms per step at N=4, matching theory |
 | Real-cluster run (2–4 PCs) | ⏳ Not started | Needs lab PCs, the firewall rule and a wired LAN (§17). Only the live demo strictly needs it now |
 | Benchmarks + graphs | ✅ Done (6 Dec, emulated cluster, one machine) | Results in `benchmarks/results/*.json`, figures in `report/figures/` (key numbers below) |
-| Final report | ⏳ Not started | Outline in §15 |
-| Presentation (PPT) + demo | ⏳ Not started | Outline in §16 |
-| PyPI release | ⏳ Optional | Depends on whether the instructor requires it (§19) |
+| Final report | 🔄 Draft done (33 pages, with a what/why/how walkthrough for each process; fact-checked) | `report/TrainMesh_Final_Report.docx`; team fills 3 yellow placeholders, updates the TOC in Word, checks citations |
+| Presentation (PPT) + demo | 🔄 Deck built (36 slides, a what/why/how slide for each process, speaker notes), visually checked; backup demo video pending | `presentation/TrainMesh_Presentation.pptx`, `presentation/demo-script.md` |
+| PyPI release | ✅ Published 12 Dec 2026 | `pip install trainmesh`, https://pypi.org/project/trainmesh/ (0.1.0, wheel + sdist) |
 
 **Key benchmark results** (6 Dec 2026). Setup: emulated cluster on one Ryzen 7 PRO 6850U, 2 threads per worker, all with G = 256.
 
@@ -88,7 +88,7 @@ The scope was finalised on 5–6 Dec 2026. The core is unchanged. The Should tie
 | | M7 | Synchronous ring all-reduce | ✅ Done |
 | | M8 | Checkpoints (periodic + epoch end + final) and resume | ✅ Done |
 | | M9 | Metrics log (JSONL), benchmark scripts, graphs | ✅ Done (runs pending) |
-| | M10 | Packaging, README, examples | ✅ Done (PyPI upload optional) |
+| | M10 | Packaging, README, examples | ✅ Done (published on PyPI 12 Dec 2026) |
 | **Should** | S1 | Fault tolerance: **S1-lite** auto-restart from the last checkpoint with fewer workers | ✅ Done (lite) |
 | | S2 | Load balancing from a startup speed profile | ✅ Done |
 | | S3 | Live terminal dashboard | ❌ Dropped (future work) |
@@ -322,7 +322,7 @@ Code finished on Sat 6 Dec, about two weeks ahead of the original Phase 3 date. 
 | **C. Report** | Ch. 1–6 by Wed 16 Dec; Ch. 7–9 by Sat 19 Dec | Chapters 1–6 can start now; Chapter 7 needs Phase B numbers | Complete draft, references checked |
 | **D. Presentation** | Slides by Sat 19 Dec; rehearsal by Tue 22 Dec | Slides 1–11 and 14–16 can start now; record the backup demo video after Phase A | Deck final; one timed rehearsal with the live demo |
 | **E. Study the code** | in parallel, by Sat 19 Dec | Each member reads and runs their own modules (§11) | Each member can explain their part without notes |
-| Buffer | Wed 23 – Sun 27 Dec | Slip absorption; optional PyPI upload | n/a |
+| Buffer | Wed 23 – Sun 27 Dec | Slip absorption | n/a |
 
 ## 11. Ownership (for the report and viva)
 
@@ -463,7 +463,7 @@ Check every citation before the final draft.
 
 ## 16. Presentation plan
 
-**Format:** PowerPoint, 16 slides: about 12 minutes of talk, a ~5-minute live demo, then Q&A. Adjust once the time limit is known.
+**Format:** PowerPoint, 36 slides. The 16 core slides (problem, architecture, results, demo, conclusion) take about 12 minutes plus a ~5-minute demo. The 20 process slides (each with what it does, why we chose it, and how it works) are for a longer slot or the viva. Hide some of them if the time limit is short.
 
 | # | Slide | Content | Owner |
 |---|---|---|---|
@@ -533,7 +533,7 @@ Check every citation before the final draft.
 - [ ] Final report complete with references checked (Phase C)
 - [ ] Slide deck final and rehearsed with the live demo; backup video recorded (Phase D)
 - [ ] Each member can explain their modules (Phase E)
-- [ ] (Optional) TestPyPI / PyPI upload
+- [x] Published on PyPI: `pip install trainmesh` (https://pypi.org/project/trainmesh/)
 
 ## 19. Open questions
 

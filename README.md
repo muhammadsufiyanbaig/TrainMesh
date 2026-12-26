@@ -9,7 +9,10 @@ One machine runs your training script (the coordinator). Every other machine run
 Python 3.10 or newer is required.
 
 ```powershell
-# from a source checkout
+# from PyPI (https://pypi.org/project/trainmesh/)
+pip install trainmesh
+
+# or from a source checkout (includes examples and benchmarks)
 pip install -e ".[bench]"
 ```
 

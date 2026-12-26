@@ -15,6 +15,7 @@ RES = ROOT / "benchmarks" / "results"
 FIG = ROOT / "report" / "figures"
 OUT = ROOT / "report" / "TrainMesh_Final_Report.docx"
 
+URL_PYPI = "https://pypi.org/project/trainmesh/"
 N_TESTS = 284  # from `pytest --collect-only -q`
 
 # ------------------------------------------------------------------ data
@@ -45,6 +46,12 @@ def async_pushes(n):
         if d.get("event") == "run_end":
             return d["pushes_applied"], d["pushes_dropped"]
     raise RuntimeError(p)
+
+
+def lb_events():
+    p = ROOT / st_lb["run_dir"].replace("\\", "/") / "metrics.jsonl"
+    rows = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()]
+    return sorted((d for d in rows if d.get("event") == "load_balance"), key=lambda d: d["worker_id"])
 
 
 def scaling_rows(runs):
@@ -170,6 +177,23 @@ def B(items, style="List Bullet"):
     for t in items:
         p = doc.add_paragraph(style=style)
         _runs(p, t)
+
+
+def N(items, num=None):
+    """Numbered list that restarts at 1; pass the returned id as num to continue it."""
+    if num is None:
+        numbering = doc.part.numbering_part.element
+        style_num = doc.styles["List Number"].element.pPr.numPr.numId.val
+        new = numbering.add_num(numbering.num_having_numId(style_num).abstractNumId.val)
+        new.add_lvlOverride(ilvl=0).add_startOverride(1)
+        num = new.numId
+    for t in items:
+        p = doc.add_paragraph(style="List Number")
+        numpr = p._p.get_or_add_pPr().get_or_add_numPr()
+        numpr.get_or_add_ilvl().val = 0
+        numpr.get_or_add_numId().val = num
+        _runs(p, t)
+    return num
 
 
 def H(text, level=1, page_break=False):
@@ -389,7 +413,7 @@ J(f"All measurements were taken on an emulated cluster on a single laptop, with 
   f"workers. Load balancing improved the step time by {ST_X:.1f}× when one of three workers was given an extra "
   f"delay of 3× its compute time (about 4× slower), and a killed worker was handled by an automatic restart from the latest checkpoint. "
   f"The project includes a suite of {N_TESTS} automated tests (unit and multi-process integration). Results come from an emulation on one machine; a run on a real "
-  f"multi-machine network has not yet been performed.")
+  f"multi-machine network has not yet been performed. The library is published on PyPI (version 0.1.0, {URL_PYPI}) and installs with pip install trainmesh.")
 
 # ------------------------------------------------------------------ 1 Introduction
 H("1  Introduction", 1)
@@ -408,6 +432,7 @@ B(["**G1.** Train a PyTorch model on one to four machines with no manual ranks, 
    "**G4.** Handle slow workers (load balancing) and worker failures (automatic restart from a checkpoint).",
    "**G5.** Measure speedup, efficiency and communication overhead honestly, including the cases where distribution does not help.",
    "**G6.** Ship an installable package with documentation and examples."])
+J(f"The package is published on the Python Package Index as trainmesh 0.1.0 ({URL_PYPI}); it installs with pip install trainmesh (Appendix A).")
 H("1.3  Scope", 2)
 J("TrainMesh targets a trusted local network and CPU training of PyTorch models. The following are explicit "
   "non-goals: coordinator fault tolerance, in-place recovery without restarting the job, model parallelism, "
@@ -437,8 +462,9 @@ H("1.5  Development process", 2)
 highlight("[TEAM DECISION: describe the development process and any AI-tool assistance according to the course's "
           "academic-integrity policy]")
 H("1.6  Report organisation", 2)
-J("Chapter 2 gives background and related work. Chapter 3 describes the system design and Chapter 4 its "
-  "implementation. Chapter 5 maps the course's parallel and distributed computing concepts to the code. "
+J("Chapter 2 gives background and related work. Chapter 3 describes the system design, including the "
+  "technology choices and the alternatives that were rejected, and Chapter 4 describes the implementation "
+  "process by process.Chapter 5 maps the course's parallel and distributed computing concepts to the code. "
   "Chapters 6 and 7 present the evaluation method and results. Chapter 8 records the problems found and the "
   "limitations, and Chapter 9 concludes. The appendices contain a user guide, the protocol message table, a "
   "test summary and a placeholder for team contributions.")
@@ -511,15 +537,46 @@ J("The coordinator is a single asyncio event loop. All CPU-heavy work (optimizer
   "torch.save, job pickling) runs in run_in_executor so that heartbeat handling is never starved; a blocked "
   "loop would make the monitor declare healthy workers dead (design decision D19). On a worker, the main "
   "thread runs the training loop, while a background thread (AsyncRunner) runs an asyncio loop for the control "
-  "connection, the heartbeats and the ring I/O.")
-H("3.4  Training flow", 2)
-B(["Workers connect and authenticate with mutual HMAC (Section 3.7).",
-   "The coordinator ships the job specification (cloudpickle, only after authentication).",
-   "Each worker builds its dataset locally, profiles its own throughput and reports both in READY.",
-   "The coordinator checks that all dataset lengths agree, computes the plan (ranks, batch split b_i, offsets, ring peers) and sends PLAN and the initial weights.",
-   "Each step runs according to the mode: ring (gradients summed by ring all-reduce, every replica steps), synchronous PS (the coordinator sums, steps and returns parameters) or asynchronous PS (every push is applied immediately).",
-   "Rank 0 sends checkpoints on a schedule both sides compute identically; the coordinator saves them atomically and keeps the last two.",
-   "After the last step the coordinator broadcasts DONE and returns the trained model."], style="List Number")
+  "connection, the heartbeats and the ring I/O. Figure [[F:threads]] shows both processes.")
+figure(FIG / "diagrams" / "thread_model.png",
+       "Process and thread model: the coordinator's event loop and executor, and a worker's training and I/O threads.",
+       9.5, key="threads")
+J("**Why the coordinator uses one event loop.** Its work is mostly waiting: for frames from several sockets, "
+  "for heartbeat deadlines and for timeouts. One asyncio loop handles all of these on a single thread, so the "
+  "registry of workers and the parameter-server counters need no thread locks. The price is that any blocking "
+  "call stops everything on the loop, including heartbeat processing, and healthy workers are then declared "
+  "dead. This happened during the build: the first torch.optim call lazily imports torch._dynamo, which "
+  "measured 2\u20134 s (D19). For this reason job pickling, optimizer construction and steps, state "
+  "serialisation and torch.save run in executor threads through run_in_executor. As a second guard, the "
+  "heartbeat monitor skips a check if its own loop was delayed by more than dead_after, so that queued "
+  "heartbeats are read first.")
+J("**Why the worker uses two threads.** A forward and backward pass is ordinary blocking PyTorch code and can "
+  "take a long time. If the same thread also had to send heartbeats, a slow step would look like a dead "
+  "machine. The training loop therefore stays on the main thread as simple sequential code, and all network "
+  "I/O runs on a second thread with its own event loop (AsyncRunner). The training thread hands a coroutine "
+  "to that loop and waits for the result, while heartbeats continue independently. Running one process per "
+  "connection (multiprocessing) or one thread per connection was not chosen: both need more locking or "
+  "inter-process transfer of the model for no gain at this scale.")
+H("3.4  Job lifecycle and training flow", 2)
+J("A job passes through the following stages. Figure [[F:seq]] shows the messages between one worker, the "
+  "coordinator and, in ring mode, the worker's right-hand neighbour.")
+N(["**Start and join.** fit() starts the coordinator, which listens on port 29500. Each worker first opens its ring data port and then runs trainmesh join <ip>:29500, which opens one TCP connection to the coordinator.",
+   "**Authenticate.** Worker and coordinator prove to each other that they know the token (HELLO, CHALLENGE, AUTH, WELCOME; Section 3.7). The worker starts sending a heartbeat every second.",
+   "**Ship the job.** Once min_workers workers have registered, registration closes and the coordinator sends JOB_SPEC: model, dataset factory, loss, optimizer factory and settings, serialised with cloudpickle.",
+   "**Report readiness.** Each worker builds its dataset locally, profiles its own speed and sends READY with the dataset length and the throughput.",
+   "**Plan.** The coordinator checks that all dataset lengths agree, computes ranks, the batch split b_i, offsets and ring peers, sends PLAN to each worker and then PARAMS (kind init) with the same initial weights for everyone. In ring mode the workers now open their ring links (PEER_HELLO).",
+   "**Train.** Each step runs in ring, synchronous PS or asynchronous PS mode (Sections 4.3 and 4.4). Every worker reports METRICS after each step.",
+   "**Checkpoint.** Rank 0 sends CKPT_STATE on a schedule that both sides compute identically; the coordinator saves it atomically and keeps the last two.",
+   "**Finish.** The coordinator broadcasts DONE, and fit() returns the trained model on the CPU."])
+figure(FIG / "diagrams" / "job_sequence.png",
+       "Message sequence of one job (ring mode; the dotted messages replace the ring exchange in parameter-server mode).",
+       9.3, key="seq")
+J("**Why this order matters.** Authentication comes first because the job specification is executable code and "
+  "must not be unpickled from an unverified sender. The dataset-length check comes before planning because "
+  "every worker computes sample indices from the same permutation; different lengths would give different "
+  "permutations, so the job is rejected before any step runs. Identical initial weights are required because "
+  "the workers afterwards apply identical updates, and replicas that start different would stay different. "
+  "Ring links are opened only after the plan, since the plan is what tells each worker who its neighbours are.")
 H("3.5  Key design decisions", 2)
 J("Table [[T:dd]] summarises the 21 design decisions (D1–D21) in plain language. Several of them were "
   "added during the build in response to defects (Chapter 8).")
@@ -556,11 +613,103 @@ table(["Field", "Size", "Content"],
        ["header_len", "4 bytes", "length of the JSON header"], ["payload_len", "8 bytes", "length of the payload in bytes"],
        ["header", "header_len", "JSON metadata"], ["payload", "payload_len", "raw bytes (e.g. fp32 gradient)"]],
       K("frame", "Frame layout of the wire protocol."), widths=[1.4, 1.2, 3.8], align_num=False)
+J("**Why length-prefixed frames.** TCP delivers a stream of bytes with no message boundaries: one send may "
+  "arrive in several pieces, and two sends may arrive joined together. Because the fixed 16-byte prefix states "
+  "both lengths, the receiver reads exactly header_len and then payload_len bytes and knows where the next "
+  "frame starts. The magic bytes, the version and the size limits let it reject a wrong or oversized stream "
+  "early. Payloads are read in 1 MiB chunks, and each chunk also counts as a sign of life for that worker.")
+J("**Why a JSON header and a raw payload.** The header holds a few small fields (step, version, rank), which "
+  "stay readable while debugging. The gradient or parameter vector is large, so it travels as one contiguous "
+  "fp32 byte buffer, one message per step (D2): there is no per-element encoding and nothing to unpickle. "
+  "Lengths must be counted in bytes (memoryview.cast(\"B\")); an early defect that counted elements instead "
+  "corrupted the stream (Table [[T:bugs]]).")
 H("3.7  Security", 2)
-B(["**Mutual HMAC-SHA256 authentication.** The coordinator sends a random 32-byte nonce; the worker returns HMAC(token, \"auth:\" + nonce). The worker also sends a client nonce and the coordinator returns HMAC(token, \"server:\" + client nonce), so the worker verifies the coordinator before accepting any job. On the ring, the connecting worker sends PEER_HELLO carrying HMAC(token, \"peer:generation:rank\") and the accepting worker verifies it. This check is one-way and contains no nonce, so it could be replayed by an attacker who observes the network; it is acceptable only on a trusted LAN. Comparison is constant-time and the token is never sent or logged.",
+J("The handshake takes four messages:")
+N(["**HELLO (worker to coordinator).** Versions, hostname, data port, device, CPU count and a random client_nonce.",
+   "**CHALLENGE (coordinator to worker).** A random 32-byte nonce.",
+   "**AUTH (worker to coordinator).** HMAC(token, \"auth:\" + nonce). This proves that the worker knows the token. The coordinator then also rejects a worker whose Python, PyTorch or TrainMesh version differs from its own.",
+   "**WELCOME (coordinator to worker).** The worker id and server_mac = HMAC(token, \"server:\" + client_nonce). This proves that the coordinator knows the token; the worker checks it before it accepts any job."])
+J("**Why nonces.** Each handshake uses a fresh random value, so a recorded AUTH or WELCOME message cannot be "
+  "replayed: the next connection expects a MAC of a different nonce. **Why domain separation.** The prefixes "
+  "\"auth:\", \"server:\" and \"peer:\" ensure that a MAC computed for one purpose cannot be presented for "
+  "another, for example a rogue coordinator asking a worker to sign a ring message. **Why the token itself is "
+  "never sent.** Only MACs cross the network, so an observer does not learn the token from the handshake.")
+B(["**Ring links.** The connecting worker sends PEER_HELLO carrying HMAC(token, \"peer:generation:rank\") and the accepting worker verifies it. This check is one-way and contains no nonce, so it could be replayed by an attacker who observes the network; it is acceptable only on a trusted LAN. All MAC comparisons are constant-time and the token is never sent or logged.",
    "**Why mutual.** The job specification is pickled code. A worker that accepted a job from anything merely answering on the right port could be made to run arbitrary code.",
    "**Hardening.** Frame payloads before authentication are capped at 64 KiB (headers up to 1 MiB) and at most 64 handshakes run at once; state is loaded with torch.load(weights_only=True); every network wait is bounded by a timeout or a heartbeat liveness check.",
    "**Trusted LAN only, no TLS.** Anyone who holds the token can run code on every worker. Traffic is neither encrypted nor integrity-protected, so an active attacker on the network path could relay the handshake and inject frames. Ports 29500 and 29501 must never be exposed to the internet."])
+H("3.7.1  Shipping the job", 3)
+J("Workers run only trainmesh join and have no copy of the user's script, so the code must come from the "
+  "coordinator. After authentication the model, dataset, loss function, optimizer factory and settings are "
+  "serialised with cloudpickle and sent once (D3). Standard pickle stores a function or class by its module "
+  "and name, which would require the same source file on every worker; cloudpickle can instead store the code "
+  "itself, so lambdas and classes defined in the training script work. The user modules that define these "
+  "objects are registered to be pickled by value; a separate helper module that they only call is not "
+  "included automatically and would have to be installed on the workers. A lock protects cloudpickle's "
+  "registry, which is global to the process.")
+B(["**The optimizer is passed as a factory** (lambda params: SGD(params, ...)), because each replica needs an optimizer built around its own parameter tensors.",
+   "**The dataset is preferably passed as a function** that each worker calls, so that the data is loaded from the worker's own disk and samples never cross the network (D4).",
+   "**Versions must match.** cloudpickle serialises Python code objects, which is why the handshake rejects a different Python, PyTorch or TrainMesh version."])
+H("3.8  Technology choices and alternatives considered", 2)
+J("Table [[T:tech]] lists, for each main need of the system, what was chosen, what else was considered and why. "
+  "The paragraphs after the table discuss the most important choices and their costs.")
+table(["Need", "Chosen", "Alternatives considered", "Reason"],
+      [["Language and ML framework", "Python 3.10+ and PyTorch (CPU)", "TensorFlow; C++", "Autograd and models come ready-made; the project is about the distributed layer, not numerical kernels."],
+       ["Distributed layer", "Written from scratch", "PyTorch DDP / torch.distributed; Horovod", "They hide all-reduce, the parameter server and fault handling, which are what the course asks us to build."],
+       ["Transport", "Raw TCP sockets", "UDP; gRPC; MPI (mpi4py); HTTP", "Reliable, ordered bytes with full control of the message format and failure behaviour."],
+       ["Concurrency", "asyncio; on workers also a training thread", "Thread per connection; multiprocessing", "Many sockets and timers on one loop; heartbeats continue during compute."],
+       ["Message format", "Binary frame: JSON header + raw payload", "Pickle for everything; protobuf; msgpack", "Readable metadata; tensors sent as raw bytes with no code-execution risk."],
+       ["Shipping user code", "cloudpickle, once, after mutual authentication", "Copying the script to every PC; standard pickle", "Workers only run join; functions and classes are sent by value."],
+       ["Authentication", "Mutual HMAC-SHA256 with a shared token", "TLS with certificates; none", "Standard library only, no certificates to manage; protects against a fake coordinator."],
+       ["Gradient aggregation", "Ring all-reduce and parameter server (sync, async)", "Parameter server only; tree all-reduce", "Ring avoids a central bottleneck; the server is the simple baseline and allows asynchronous updates."],
+       ["Failure detection", "Heartbeats (1 s, dead after 5 s), EOF, COMM_FAILURE", "TCP keepalive", "Detection in seconds, including a frozen process."],
+       ["Recovery", "Checkpoint, then restart with N\u22121 workers", "In-place re-planning; no recovery", "Reuses the tested start-up path."],
+       ["Metrics", "JSONL file", "CSV; database; TensorBoard", "Append-only, no extra dependency, different fields per event."],
+       ["Benchmark platform", "Emulated cluster on one machine", "Real lab PCs; Docker with tc netem", "A real-cluster run is still to be done; the built-in throttle works directly on Windows."]],
+      K("tech", "Technology choices and the alternatives considered."), widths=[1.05, 1.35, 1.35, 2.65], size=8.5, align_num=False)
+J("**Built from scratch instead of PyTorch DDP or Horovod.** For real workloads these libraries are the better "
+  "engineering choice: they are faster, support GPUs and are widely tested [4], [5]. They were not used because "
+  "they would hide the algorithms this project has to demonstrate, and they still expect a per-node launch "
+  "configuration. The cost is that TrainMesh has no overlap of communication with the backward pass, no GPU "
+  "transport and much less testing.")
+J("**Raw TCP instead of gRPC, MPI or UDP.** Gradients can exceed gRPC's default message limit of 4 MB, and "
+  "gRPC adds protobuf code generation while hiding the message passing. MPI provides collective operations, "
+  "which again hides the algorithm; it also needs an MPI runtime and a host configuration on every PC, and by "
+  "default a failed rank aborts the whole job, which makes recovery harder. UDP would require us to implement "
+  "ordering and retransmission ourselves, because a single lost packet would corrupt a gradient sum. The cost "
+  "of the choice is that framing, timeouts and failure handling had to be written and debugged by hand.")
+J("**asyncio instead of a thread per connection.** Most of the coordinator's time is spent waiting on sockets "
+  "and timers, which suits an event loop and avoids shared-state locking. The cost is the rule that nothing "
+  "may block the loop (Section 3.3).")
+J("**HMAC instead of TLS.** A shared token needs no certificates on laboratory PCs and is available in the "
+  "Python standard library. Authentication is mutual because the worker executes what it receives. The cost is "
+  "significant: there is no encryption and no integrity protection of later frames, so the system is suitable "
+  "for a trusted LAN only.")
+J("**cloudpickle instead of copying scripts.** Copying the training script to each PC would add a manual step "
+  "and allow the copies to differ. cloudpickle removes that step, at the cost of executing code received over "
+  "the network and of requiring identical versions.")
+J("**Ring all-reduce and a parameter server.** A ring node sends 2(N\u22121)/N\u00b7L bytes per step, less than "
+  "2L for any N, whereas a single server sends N\u00b7L. An inner node of a tree all-reduce has to handle the "
+  "full gradient several times (from its children and to its parent); a tree needs fewer sequential steps than "
+  "a ring, but for large messages on a few machines bandwidth matters more. The ring's costs are 2(N\u22121) "
+  "sequential steps and the fact that one dead worker breaks it. The parameter server was kept as the baseline "
+  "that shows the bottleneck and as the basis of the asynchronous mode.")
+J("**Application heartbeats instead of TCP keepalive.** Keepalive timers are typically set to about two hours "
+  "by default, and keepalive is answered by the operating system even when the process is frozen. An "
+  "application heartbeat detects both cases within seconds, at the cost of choosing a threshold: a machine "
+  "that stalls for longer than 5 s is treated as dead.")
+J("**Restart instead of in-place recovery.** Restarting from a checkpoint reuses the start-up path that every "
+  "run already exercises. Re-planning a running ring would need a protocol to agree on the current step and "
+  "weights among the survivors. The cost is that the steps after the last checkpoint are repeated and the job "
+  "pays the start-up time again.")
+J("**JSONL metrics instead of a database or TensorBoard.** Each event is one line appended and flushed at once, "
+  "so the file is readable while training runs and after a crash. There is no live dashboard; graphs are drawn "
+  "afterwards.")
+J("**Emulation instead of real PCs or Docker with tc netem.** The planned run on laboratory PCs has not been "
+  "performed; it needs a wired network, firewall rules and installed packages on those machines. tc netem is a "
+  "Linux kernel facility and would have required Linux virtual machines or containers, while the throttle "
+  "inside the library runs directly on the Windows development machine. The cost is that the results are an "
+  "emulation and not a measurement of a real network (Section 6.1).")
 
 # ------------------------------------------------------------------ 4 Implementation
 H("4  Implementation", 1)
@@ -581,6 +730,14 @@ J("Every epoch has a permutation P of the dataset indices, seeded with seed \u00
   "samples starting at its offset, where the b_i sum to G. Because G is the same for any number of workers, "
   "every worker executes the same number of steps and the learning rate does not need rescaling when machines "
   "are added.")
+J("The data of one step is chosen without any communication of indices:")
+N(["At the start of each epoch every worker generates the permutation P from the seed and the epoch number. All workers obtain the same P.",
+   "For step t of the epoch, the global batch is the slice P[t·G : (t+1)·G].",
+   "Worker i takes P[t·G + offset_i : t·G + offset_i + b_i]; the offsets and b_i come from the plan.",
+   "It loads only those samples from its local copy of the dataset. Samples that do not fill a last complete global batch are skipped in that epoch."])
+J("**Why.** The coordinator never sends index lists or data, so this part of the traffic is zero for any "
+  "dataset size. A fixed G also means that every worker has the same number of steps, so none runs out of data "
+  "while others wait for it in an all-reduce, and load balancing reduces to choosing the b_i.")
 J("Each worker computes the mean loss over its b_i samples, runs backward, and scales its gradient by b_i/G. "
   "The scaled gradients are summed. Writing g_i for the mean gradient of worker i over its own samples and "
   "g for the mean gradient over all G samples:")
@@ -622,53 +779,168 @@ J("Send and receive run concurrently (asyncio.gather) in every step. A sequentia
   "The all-reduce was verified exact for N = 1 to 5 and for buffer lengths not divisible by N, including "
   "4 million elements over TCP with N = 3.")
 H("4.4  Parameter server: synchronous and asynchronous", 2)
-J("**Synchronous.** Every worker pushes its scaled gradient to the coordinator. When all N pushes have arrived "
-  "the coordinator sums them, takes one optimizer step in the executor, and sends the new parameters to every "
-  "worker. The coordinator therefore receives and sends N·L bytes per step through a single link.")
-J("**Asynchronous.** Workers push their local mean gradient without the b_i/G scaling, together with the "
-  "parameter version on which it was computed. The coordinator applies each push as one optimizer step under "
-  "a lock and replies with the fresh parameters and the new version. The staleness of a push is "
-  "server_version − worker_version; a push with staleness greater than max_staleness (default 4) is "
-  "dropped and the worker receives fresh parameters. There is no barrier, so a slow worker does not delay the "
-  "others. A staleness value is logged for each push. In this mode the result depends on the timing of the "
-  "workers and is not expected to match single-machine training step for step.")
+J("In parameter-server mode the optimizer exists only on the coordinator, and each worker holds a copy of the "
+  "parameters that it replaces after every push.")
+H("4.4.1  Synchronous parameter server", 3)
+N(["Each worker runs forward and backward on its b_i samples, scales the gradient by b_i/G and sends GRAD_PUSH to the coordinator.",
+   "The coordinator waits until the pushes of all N workers for this step have arrived. This is a barrier.",
+   "In an executor thread it sums the N gradients, assigns the sum to its master model and takes one optimizer step.",
+   "It sends the new parameters (PARAMS) to every worker, which copies them into its replica and continues with the next step."])
+J("**Why it is kept.** It is the simplest design, it keeps one authoritative model, it is the baseline that "
+  "exposes the server bottleneck, and the asynchronous mode is built on it. **Cost.** The coordinator receives "
+  "and sends N·L bytes per step through a single link, and the barrier makes every step as slow as the slowest "
+  "worker. Section 7.3 shows the effect of the first cost.")
+H("4.4.2  Asynchronous parameter server", 3)
+J("The server keeps a version number that increases by one with every applied update. Each worker remembers "
+  "the version of the parameters it currently holds.")
+N(["A worker computes the mean gradient over its own batch (no b_i/G scaling) on parameters of version v and pushes the gradient together with v.",
+   "The coordinator takes the lock and computes staleness = server_version \u2212 v.",
+   "If staleness \u2264 max_staleness (default 4), it takes one optimizer step with this gradient and increases server_version by one. Otherwise the gradient is dropped.",
+   "In both cases it replies with the current parameters and version. The worker adopts them and starts its next step at once, without waiting for the others."])
+J("**Worked example (illustrative numbers).** The server is at version 10 and max_staleness is 4. A push "
+  "computed on version 7 has staleness 10 \u2212 7 = 3, so it is applied and the server moves to version 11. A "
+  "slow worker's push computed on version 5 then has staleness 11 \u2212 5 = 6 > 4: it is dropped, and the slow "
+  "worker receives the version-11 parameters. (At version 10 the same push would have had staleness "
+  "10 \u2212 5 = 5 > 4 and would also have been dropped.)")
+J("**Why the lock.** Each worker is served by its own coroutine, and the optimizer step runs in an executor "
+  "thread, so the event loop is free to handle another push meanwhile. Without the lock two pushes could "
+  "update the parameters and the version at the same time, a race condition that would lose or mix updates and "
+  "make the staleness value wrong. **Why the bound.** A gradient computed on very old parameters points in a "
+  "direction that may no longer reduce the loss and can pull the model back; the bound limits how old it may "
+  "be, an idea taken from stale synchronous parallel [8]. A dropped gradient is not recomputed, so its samples "
+  "do not contribute to that epoch.")
+J("Figure [[F:async_tl]] compares the two modes when one worker is slow. Without a barrier the fast workers "
+  "never wait for the slow one. Every worker still runs the same number of steps, however, so the job as a "
+  "whole ends only when the slowest worker has finished; the others wait for DONE for up to the job timeout, "
+  "not the step timeout (a defect found and fixed, D15). The result depends on the timing of the workers, so "
+  "it does not match single-machine training step for step. In the benchmark the asynchronous mode reached a "
+  f"speedup of {ASYNC4:.2f}× at N = 4 (Table [[T:cnn]]), with the caveats of Section 7.4.")
+figure(FIG / "diagrams" / "sync_vs_async.png",
+       "Schematic timeline with one slow worker: synchronous parameter server (barrier) against asynchronous (no barrier). Illustrative, not measured.",
+       9.8, key="async_tl")
+H("4.4.3  Which strategy when", 3)
+J("Table [[T:modes]] compares the three strategies.")
+table(["Property", "Ring all-reduce", "Sync parameter server", "Async parameter server"],
+      [["Traffic at the busiest node per step", "less than 2L", "N·L in and N·L out", "N·L in and N·L out (per round of pushes)"],
+       ["Barrier at each step", "yes", "yes", "no"],
+       ["Same result as one machine", "yes, to float32 rounding", "yes, to float32 rounding", "no, timing-dependent"],
+       ["A straggler delays the others at each step", "yes (reduced by load balancing)", "yes (reduced by load balancing)", "no"],
+       ["A worker failure stops the job", "yes", "yes", "yes"],
+       ["Suits", "similar machines, large gradients", "small clusters, simplest set-up", "machines of uneven or varying speed"]],
+      K("modes", "Comparison of the three synchronisation strategies (L = gradient size, N = workers)."),
+      widths=[1.9, 1.5, 1.5, 1.5], size=9, align_num=False, bold_first=True)
 H("4.5  Load balancing", 2)
-J("At startup each worker performs one untimed warm-up step and then times profile_steps steps (default 10) "
-  "at batch size 32 on a deep copy of the model, and reports samples per second in READY. The coordinator "
-  "splits the global batch as b_i ∝ throughput using largest-remainder rounding of G·r_i/Σr, with every "
-  "b_i ≥ 1. If any worker lacks a valid profile, the split is equal. Because of the b_i/G scaling the update is "
-  "identical to an equal split; only the speed changes. A live check showed a slowed worker receiving a batch "
-  "of 8 against 24 for a normal worker, with results matching a single worker.")
+J("Load balancing gives faster machines a larger share of the global batch, so that all workers finish a step "
+  "at about the same time. It works as follows:")
+N(["Each worker makes a deep copy of the model, runs one untimed warm-up step and then times profile_steps forward and backward passes (default 10) at batch size 32, without an optimizer step.",
+   "It reports the resulting throughput r_i in samples per second in READY.",
+   "The coordinator computes each exact share G·r_i/Σr, rounds all shares down and gives the remaining samples one by one to the shares with the largest fractional parts (largest-remainder rounding). Every b_i is kept at least 1.",
+   "If load balancing is off, or any worker lacks a valid throughput, the split is equal.",
+   "Each worker then uses its b_i and offset for the whole run."])
+_lb = lb_events()
+_tp = [e["throughput"] for e in _lb]
+_bs = [e["batch_size"] for e in _lb]
+_sh_ = [256 * t / sum(_tp) for t in _tp]
+_fl = [int(x) for x in _sh_]
+assert _bs == [29, 116, 111] and sum(_fl) == 255
+J(f"**Worked example (from the log of the straggler run).** Worker 0 was given an extra delay of 3× its compute "
+  f"time. The measured throughputs were {_tp[0]:.0f}, {_tp[1]:.0f} and {_tp[2]:.0f} samples/s, so the exact "
+  f"shares of G = 256 are {_sh_[0]:.2f}, {_sh_[1]:.2f} and {_sh_[2]:.2f}. Rounded down they give "
+  f"{_fl[0]} + {_fl[1]} + {_fl[2]} = {sum(_fl)}; the one remaining sample goes to the largest fractional part "
+  f"(worker 1), giving the split [{_bs[0]}, {_bs[1]}, {_bs[2]}]. The median step time was "
+  f"{st_lb['step_ms_median']:.0f} ms with this split and {st_no['step_ms_median']:.0f} ms with an equal split "
+  f"({ST_X:.1f}×, Table [[T:strag]]).")
+J("**Why largest remainder.** Rounding each share to the nearest integer on its own can give a total of 255 or "
+  "257, but the shares must add to exactly G for the slices to be disjoint and complete. **Why the result is "
+  "unchanged.** Because of the b_i/G scaling (Section 4.2) the update is the same as with an equal split; only "
+  "the speed changes. **Why profile only once.** A static profile is simple, gives a fixed plan that needs no "
+  "protocol for changing it during training, and suits machines whose speed is stable. Its weakness is that a "
+  "machine which slows down later keeps its large batch; dynamic re-balancing is future work.")
 H("4.6  Fault tolerance", 2)
-J("A failure is detected when a heartbeat is missing for longer than dead_after, when a ring peer reports "
-  "COMM_FAILURE, or when a socket reaches end-of-file. The coordinator aborts the job and keeps the latest "
-  "checkpoint; the TrainingAborted exception carries its path. If max_restarts > 0 and the failed attempt had "
-  "completed at least one training step, fit() restarts from that checkpoint with one fewer worker and logs a "
-  "restart event. Startup failures (join timeout, dataset error) are not retried because they are "
-  "deterministic. In cluster mode the surviving workers rejoin automatically when started with --persist. "
-  "Figure [[F:restart]] shows the sequence.")
+J("Fault tolerance has three parts: noticing that a worker is gone, keeping the training state on disk, and "
+  "starting again with the workers that remain.")
+H("4.6.1  Failure detection", 3)
+B(["**Heartbeats.** Every worker sends HEARTBEAT every 1 s from its I/O thread. The coordinator declares a worker dead after 5 s of silence (dead_after); any data received from the worker also counts.",
+   "**End of file.** If a worker process dies, its socket closes and the coordinator notices immediately.",
+   "**COMM_FAILURE.** In ring mode a worker whose neighbour closes the link, times out or sends a bad chunk reports it to the coordinator.",
+   "**Timeouts.** Ring receives and waits for gradients or parameters are bounded by step_timeout (60 s), and READY by ready_timeout (600 s)."])
+J("**Why several signals.** Each covers a different case: a closed socket is the fastest signal for a crashed "
+  "process, heartbeats catch a frozen or disconnected machine that sends nothing, and the timeouts catch a "
+  "process that still sends heartbeats but makes no progress. A 5 s window tolerates short pauses but still "
+  "detects a failure in seconds. After registration has closed, any lost worker fails the job: the coordinator "
+  "sends ABORT and raises TrainingAborted, which carries the path of the latest checkpoint.")
+H("4.6.2  Checkpointing", 3)
+N(["After each step both sides call the same function, checkpoint_due: a checkpoint is taken every checkpoint_every steps (default 50), at each epoch end and at the final step.",
+   "When one is due, rank 0 sends CKPT_STATE. In ring mode it contains the model and optimizer state; in parameter-server mode it contains the model state, and the coordinator adds the optimizer state that it holds itself.",
+   "The coordinator writes the file under a temporary name (.tmp) and then renames it with os.replace, which is atomic.",
+   "Older files are deleted so that the last two checkpoints remain."])
+J("**Why.** The shared rule is needed because in parameter-server mode the coordinator waits for the "
+  "checkpoint at exactly these steps; two different schedules would deadlock the job (D16). Only rank 0 sends "
+  "the state because the replicas are identical, so one copy is enough. The atomic rename means that a process "
+  "crash during a save cannot leave a half-written file under a checkpoint name. The older file is a spare: "
+  "resume loads the newest one, and if that file were damaged it would have to be removed by hand to fall back "
+  "to the previous one. A run is resumed with fit(resume=\"runs/<run dir>\"), and a resumed run was verified "
+  "to equal an uninterrupted one.")
+H("4.6.3  Automatic restart", 3)
+N(["The coordinator detects the failure and aborts the attempt.",
+   "If max_restarts has not been used up and the failed attempt had completed at least one training step, fit() loads the latest checkpoint.",
+   "It starts a new coordinator attempt with one worker fewer and logs a restart event.",
+   "The workers join again (in cluster mode those started with --persist do so by themselves), receive a new plan and the checkpoint weights, and resume from the saved step."])
+J("**Why the condition on a completed step.** Failures before the first step, such as a join timeout or a "
+  "dataset error, are deterministic; retrying them would fail again and only shrink the cluster. **Why this is "
+  "exact.** The global batch is fixed, so a restart with fewer workers continues the same mathematics; this was "
+  "verified to 3e-8 against a one-worker run. **Why restart rather than re-plan in place** is discussed in "
+  "Section 3.8; the plan carries a generation number that could support in-place recovery later, although it "
+  "is not incremented today. Figure [[F:restart]] shows the sequence.")
 figure(FIG / "diagrams" / "restart_sequence.png",
        "Automatic restart after a worker failure: detection, abort, latest checkpoint, restart with N−1 workers, "
-       "resume and finish.", 5.9, key="restart")
-J("Checkpoints are written atomically and the last two are kept. Rank 0 sends its model and optimizer state "
-  "every checkpoint_every steps, at each epoch end and at the final step; both sides compute this schedule "
-  "with the same rule (D16). Because the global batch is fixed, a restart with fewer workers continues the "
-  "same mathematics: this was verified to 3e-8 against a one-worker run, and resuming equals an uninterrupted "
-  "run.")
-H("4.7  Local simulation mode", 2)
+       "resume and finish.", 8.0, key="restart")
+H("4.7  Local simulation mode and the ways to run", 2)
 J("fit(local_workers=N) spawns N worker processes on 127.0.0.1 with a free port and a generated token, "
   "so the complete protocol, including authentication and the ring, can be exercised on one machine without "
   "a network. A watcher fails fast if a worker process dies, and fit() refuses to run inside a spawned "
   "child, which prevents the Windows re-execution hang described in Chapter 8. Simulation mode is used to test "
   "correctness and shows the communication pattern; by itself it does not measure real speedup, because all "
-  "workers share one CPU.")
+  "workers share one CPU. Simulation mode uses the spawn start method, because Windows has no fork, so the "
+  "training script needs the if __name__ == \"__main__\": guard. Table [[T:run]] compares it with the other "
+  "two ways of running TrainMesh.")
+table(["", "Simulation mode", "Emulated cluster", "Real cluster"],
+      [["How", "fit(local_workers=N)", "Simulation mode with local_threads=K and TRAINMESH_NET_* variables", "trainmesh join <ip>:29500 --token T --persist on each PC"],
+       ["Workers", "N processes on 127.0.0.1", "N processes on 127.0.0.1", "one per machine"],
+       ["Token", "generated automatically", "generated automatically", "chosen by the user"],
+       ["Used for", "correctness, demonstration, tests", "the benchmarks in this report", "real deployment (not yet run)"]],
+      K("run", "The three ways to run TrainMesh."), widths=[0.9, 1.5, 2.1, 1.9], size=9, align_num=False, bold_first=True)
 H("4.8  Emulated cluster for one-machine benchmarks", 2)
 J("Two properties of plain simulation would make one-machine benchmarks misleading, and both are addressed.")
 B(["**Unfair threads.** By default each worker receives cores // N threads, so the one-worker baseline would use all cores. fit(local_threads=K) gives every worker the same K threads for any N (K = 2 in the benchmarks, so that four workers fit on the eight physical cores).",
    "**Free communication.** Loopback is almost instantaneous, which hides the parameter-server bottleneck. The environment variables TRAINMESH_NET_MBPS and TRAINMESH_NET_LATENCY_MS throttle every process's egress through a single per-node lock, which models one network card; latency is applied outside the lock. A parameter server must send N·L bytes through one throttled node, whereas each ring node sends about 2L.",
    "**Windows timer.** The default Windows timer tick of about 15.6 ms reversed the ring/PS ordering in an early check, because short sleeps were rounded up; the emulation therefore raises the process timer resolution to 1 ms with timeBeginPeriod(1). As a consequence a latency below 1 ms is effectively about 1 ms.",
    "**Limits.** Only egress is modelled and ingress is not; all connections of a process (control and ring) share one emulated card. The results are therefore an emulation (Chapter 6)."])
-H("4.9  Testing", 2)
+J("Every frame that a process sends passes through the function netem.throttle before it is written to the "
+  "socket:")
+N(["The function reads the configured bandwidth and latency; if neither is set it returns immediately.",
+   "It takes the single egress lock of the process and sleeps for nbytes / bandwidth while holding it, so only one frame at a time is being \"transmitted\".",
+   "It releases the lock and then sleeps for the latency, so that the propagation delays of different sends can overlap."])
+J("**Why one lock per process.** All connections of a real machine share one network card. With one lock a "
+  "parameter server has to push its N·L bytes one frame after another through a single limited link, while "
+  "each ring node sends about 2L through its own; a limit per connection would have given the server N links "
+  "at once and hidden the bottleneck. The benchmarks in Chapter 7 limited bandwidth only and added no latency.")
+H("4.9  Metrics and monitoring", 2)
+J("The coordinator writes one file, metrics.jsonl, into the run directory: one JSON object per line, each with "
+  "a timestamp (ts) and an event name (event). A line is appended and flushed as soon as the event happens. "
+  "The events are:")
+B(["**worker_joined**, **run_start** (strategy, batch sizes, configuration) and **load_balance** (throughput and b_i per worker), written before training.",
+   "**step**: one line per worker and step with loss, batch size, compute, communication and step time (plus staleness and applied in asynchronous mode).",
+   "**step_summary**: once all workers have reported a step, the batch-weighted loss and the maximum of each time over the workers.",
+   "**checkpoint**, **restart** (restart number, step, number of workers, reason) and **run_end** (steps and total time; in asynchronous mode also pushes applied and dropped)."])
+J("One line from the straggler run:")
+code(json.dumps(_lb[0]))
+J("Workers send the measurements to the coordinator in METRICS messages, so there is a single log per run. "
+  "**Why JSONL.** It needs no extra library, events with different fields can share one file, the file can be "
+  "read while training is running, and a crash can damage at most the line being written. A CSV file would "
+  "need one fixed set of columns, and a database or TensorBoard would add a dependency. The restart logic and "
+  "the benchmark tables of this report read the same file.")
+H("4.10  Testing", 2)
 J(f"The test suite contains {N_TESTS} tests in 26 test modules (counted with pytest --collect-only). Unit tests run "
   "quickly; tests marked integration spawn processes and bind to 127.0.0.1. The key correctness tests are:")
 B(["Weighted gradient sum equals the full-batch gradient (maximum error 1.7e-8).",
@@ -942,8 +1214,8 @@ J("TrainMesh achieves its objectives within its stated scope. It trains a PyTorc
   "and the measurements include a negative result (G5). On the emulated cluster, ring all-reduce reached a "
   f"speedup of {RING4:.2f}× with four workers, the same accuracy was reached in {t1/t4:.1f}× less time, "
   f"and at 100 Mbps the parameter server was the bottleneck, with the ring {MLP_RATIO:.1f}× faster at four "
-  "workers. A small, communication-bound model did not benefit from distribution. The package builds and passes "
-  "its checks (G6).")
+  "workers. A small, communication-bound model did not benefit from distribution. Published on PyPI as trainmesh 0.1.0 "
+  f"({URL_PYPI}), the installable package (G6) is achieved.")
 J("The main caveat is that all performance numbers are from an emulation on one machine. They demonstrate "
   "the shape of the trade-offs, in particular the compute/communication ratio and the PS bottleneck, but they "
   "are not predictions of the speedup on a real laboratory network.")
@@ -983,10 +1255,14 @@ P("Citation details to be verified by the team before submission.", italic=True)
 # ------------------------------------------------------------------ Appendices
 H("Appendix A  User Guide", 1)
 H("A.1  Installation", 2)
-J("Python 3.10 or newer is required. From a source checkout:")
+J(f"Python 3.10 or newer is required. TrainMesh 0.1.0 is published on PyPI ({URL_PYPI}), so the primary installation is:")
+code("pip install trainmesh")
+J("The benchmarks and examples need the bench extra (torchvision and matplotlib):")
+code("pip install \"trainmesh[bench]\"")
+J("Alternatively, install from a source checkout:")
 code("pip install -e \".[bench]\"")
-J("The bench extra adds torchvision and matplotlib; the dev extra adds pytest, build and twine. On machines without "
-  "a GPU, install the smaller CPU build of PyTorch first:")
+J("The dev extra (source checkout) adds pytest, build and twine. On machines without a GPU, the smaller CPU build "
+  "of PyTorch can be installed first, before TrainMesh:")
 code("pip install torch --index-url https://download.pytorch.org/whl/cpu\ntrainmesh version")
 H("A.2  Simulation mode (one machine)", 2)
 code("""
@@ -1011,13 +1287,13 @@ if __name__ == "__main__":               # required on Windows (spawn)
 J("The loss function must use mean reduction, and the optimizer must be passed as a factory so that each replica's "
   "optimizer is bound to its own parameters.")
 H("A.3  Real cluster checklist", 2)
-B(["Install the same Python minor version, the same PyTorch version and the same TrainMesh on every machine; check with trainmesh version.",
+_a3 = N(["Install the same Python minor version, the same PyTorch version and the same TrainMesh on every machine; check with trainmesh version.",
    "Connect all machines to the same wired LAN and note the coordinator's LAN IP (ipconfig). Never use 127.0.0.1 for a multi-machine job; workers on the coordinator's own machine must also join with its LAN IP.",
    "Open the ports on every machine (needs an administrator PowerShell):",
-   ], style="List Number")
+   ])
 code("New-NetFirewallRule -DisplayName \"TrainMesh\" -Direction Inbound -Protocol TCP -LocalPort 29500-29501 -Action Allow -Profile Private,Domain")
-B(["On the main machine run the training script, which waits for min_workers: trainer.fit(host=\"0.0.0.0\", port=29500, token=\"lab-secret\", min_workers=3, max_restarts=1).",
-   "On every worker machine run: trainmesh join <coordinator-ip>:29500 --token lab-secret --persist"], style="List Number")
+N(["On the main machine run the training script, which waits for min_workers: trainer.fit(host=\"0.0.0.0\", port=29500, token=\"lab-secret\", min_workers=3, max_restarts=1).",
+   "On every worker machine run: trainmesh join <coordinator-ip>:29500 --token lab-secret --persist"], num=_a3)
 J("Port 29500 is the control port and 29501 is the data port for ring traffic. The token can also be supplied in "
   "the environment variable TRAINMESH_TOKEN. Never expose these ports to the internet.")
 table(["Option of trainmesh join", "Meaning"],
@@ -1045,7 +1321,7 @@ msgs = [
  ("RING_CHUNK", "W→W", "Generation, step, phase, chunk index, chunk bytes"),
  ("PEER_HELLO", "W→W", "Ring peer authentication: HMAC(token, \"peer:gen:rank\"), one-way, no nonce"),
  ("COMM_FAILURE", "W→C", "Ring peer closed or timed out"),
- ("CKPT_STATE", "W→C", "Rank 0 model and optimizer state, sent on the checkpoint schedule"),
+ ("CKPT_STATE", "W→C", "Rank 0 state on the checkpoint schedule: model, plus optimizer state in ring mode"),
  ("ABORT / DONE / ERROR", "C→W / both", "Job aborted / finished / failure reason"),
 ]
 table(["Type", "Direction", "Purpose and content"], [list(m) for m in msgs], K("msgs", "Wire protocol message types (W = worker, C = coordinator)."), widths=[1.4, 0.9, 4.2], size=9, align_num=False)
@@ -1098,6 +1374,6 @@ for tag in ("w:hdrShapeDefaults", "w:footnotePr", "w:endnotePr", "w:compat"):
         _x.addprevious(_uf); break
 else:
     _st.append(_uf)
-assert TABN[0] == 18 and FIGN[0] == 14, (FIGN[0], TABN[0])
+assert TABN[0] == 21 and FIGN[0] == 17, (FIGN[0], TABN[0])
 doc.save(OUT)
 print("saved", OUT, "figures", FIGN[0], "tables", TABN[0])

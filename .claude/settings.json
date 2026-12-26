@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(node -e \"try{require\\('pptxgenjs'\\);console.log\\('pptxgenjs: ok'\\)}catch\\(e\\){console.log\\('pptxgenjs: missing'\\)}\"; python -c \"import pptx; print\\('python-pptx: ok'\\)\" 2>$null; if \\(-not $?\\) { \"python-pptx: missing\" }; try { $pp = New-Object -ComObject PowerPoint.Application -ErrorAction Stop; \"PowerPoint COM: ok\"; $pp.Quit\\(\\) } catch { \"PowerPoint COM: missing\" }; npm root -g)",
+      "PowerShell($env:NODE_PATH=\"C:\\\\Users\\\\I-TECH\\\\.venvs\\\\pptx-tools\\\\node_modules\"; Set-Location \"C:\\\\Users\\\\I-TECH\\\\OneDrive\\\\Desktop\\\\Projects\\\\Train Mesh\"; node presentation\\\\build_deck.js 2>&1 | Select-Object -First 20)",
+      "PowerShell($out = \"C:\\\\Users\\\\I-TECH\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\s\\\\120818536925\\\\scratchpad\\\\slides\"; New-Item -ItemType Directory -Force $out | Out-Null; $pp = New-Object -ComObject PowerPoint.Application; $p = $pp.Presentations.Open\\(\"C:\\\\Users\\\\I-TECH\\\\OneDrive\\\\Desktop\\\\Projects\\\\Train Mesh\\\\presentation\\\\TrainMesh_Presentation.pptx\", $true, $false, $false\\); $p.SaveAs\\($out, 18\\); $p.Close\\(\\); $pp.Quit\\(\\); Get-ChildItem $out -Recurse | Select-Object FullName, Length)",
+      "Bash(python \"C:/Users/I-TECH/.claude/skills/synced/02dbff3b-cf7f-45ef-b5fb-47da6f8ecd87_cc42264b-e262-4082-9af4-2bc6ffd9f729/pptx/scripts/slide_text.py\" \"C:/Users/I-TECH/OneDrive/Desktop/Projects/Train Mesh/presentation/TrainMesh_Presentation.pptx\")",
+      "PowerShell(& \"C:\\\\Users\\\\I-TECH\\\\.venvs\\\\trainmesh\\\\Scripts\\\\python.exe\" -m trainmesh join --help; \"-----\"; & \"C:\\\\Users\\\\I-TECH\\\\.venvs\\\\trainmesh\\\\Scripts\\\\python.exe\" -m trainmesh --help)",
+      "PowerShell(Get-ChildItem \"C:\\\\Users\\\\I-TECH\\\\OneDrive\\\\Desktop\\\\Projects\\\\Train Mesh\\\\benchmarks\\\\results\" | Select-Object Name, Length; \\(Get-Content \"C:\\\\Users\\\\I-TECH\\\\OneDrive\\\\Desktop\\\\Projects\\\\Train Mesh\\\\masterplan.md\" | Measure-Object -Line\\).Lines)",
+      "PowerShell($out = \"C:\\\\Users\\\\I-TECH\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\s\\\\120818536925\\\\scratchpad\\\\hires\"; New-Item -ItemType Directory -Force $out | Out-Null; $pp = New-Object -ComObject PowerPoint.Application; $p = $pp.Presentations.Open\\(\"C:\\\\Users\\\\I-TECH\\\\OneDrive\\\\Desktop\\\\Projects\\\\Train Mesh\\\\presentation\\\\TrainMesh_Presentation.pptx\", $true, $false, $false\\); foreach \\($i in 3,8,10,11\\) { $p.Slides\\($i\\).Export\\(\"$out\\\\s$i.png\", \"PNG\", 2560, 1440\\) }; $p.Close\\(\\); $pp.Quit\\(\\); Get-ChildItem $out | Select-Object Name, Length)"
+    ]
+  }
+}

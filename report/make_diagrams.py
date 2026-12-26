@@ -1,4 +1,4 @@
-"""Draw the four architecture diagrams (F1-F4) for the TrainMesh report.
+"""Draw the architecture and process diagrams (F1-F7) for the TrainMesh report.
 
 Run with the venv python:  C:\\Users\\I-TECH\\.venvs\\trainmesh\\Scripts\\python.exe report/make_diagrams.py
 """
@@ -163,6 +163,145 @@ def f4():
     plt.close(fig)
 
 
+# ---------------------------------------------------------------- F5
+def f5():
+    """Message sequence of one job (ring mode, with the PS variant noted)."""
+    fig, ax = plt.subplots(figsize=(8, 9.4))
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 12.4)
+    ax.axis("off")
+    w, c, nb = 1.5, 6.0, 9.1
+    for x, name, fc, ec in [(w, "Worker r", LGREEN, GREEN), (c, "Coordinator", LBLUE, BLUE),
+                            (nb, "Worker r+1", LGREEN, GREEN)]:
+        box(ax, x - 0.85, 11.75, 1.7, 0.45, name, fc=fc, ec=ec, fs=11, bold=True)
+        ax.plot([x, x], [0.25, 11.75], color="#999999", lw=1, ls="--", zorder=0)
+
+    def msg(a_, b_, y, text, col=BLUE, ls="-", style="-|>"):
+        arrow(ax, (a_, y), (b_, y), color=col, ls=ls, style=style, lw=1.4)
+        ax.text((a_ + b_) / 2, y + 0.07, text, fontsize=10, ha="center", va="bottom",
+                bbox=dict(fc="white", ec="none", pad=0.6))
+
+    def band(y, text):
+        ax.text(5.0, y, text, fontsize=10, ha="center", va="center", color=ORANGE, fontweight="bold",
+                bbox=dict(fc=LORANGE, ec=ORANGE, boxstyle="round,pad=0.25"))
+
+    band(11.35, "1. Join and authenticate")
+    msg(w, c, 10.75, "HELLO (versions, data port, client_nonce)")
+    msg(c, w, 10.25, "CHALLENGE (nonce)")
+    msg(w, c, 9.75, "AUTH (HMAC of nonce)")
+    msg(c, w, 9.25, "WELCOME (worker_id, server_mac)")
+    msg(w, c, 8.75, "HEARTBEAT every 1 s until DONE", col=GREY, ls="--")
+    band(8.3, "2. Ship the job and plan")
+    msg(c, w, 7.7, "JOB_SPEC (cloudpickle)")
+    msg(w, c, 7.2, "READY (dataset length, throughput)")
+    msg(c, w, 6.7, "PLAN (rank, b_i, offset, peers)")
+    msg(c, w, 6.2, "PARAMS (kind init: same weights)")
+    msg(w, nb, 5.6, "", col=ORANGE)
+    ax.text(3.75, 5.66, "PEER_HELLO (ring link)", fontsize=10, ha="center", va="bottom",
+            bbox=dict(fc="white", ec="none", pad=0.6))
+    band(5.1, "3. Training steps (repeated)")
+    msg(w, nb, 4.45, "", col=ORANGE, style="<|-|>")
+    ax.text(3.75, 4.51, "ring: RING_CHUNK", fontsize=10, ha="center", va="bottom",
+            bbox=dict(fc="white", ec="none", pad=0.6))
+    msg(w, c, 3.85, "PS mode instead: GRAD_PUSH", ls=":")
+    msg(c, w, 3.35, "PS mode instead: PARAMS (kind step)", ls=":")
+    msg(w, c, 2.75, "METRICS (loss, times)")
+    msg(w, c, 2.15, "CKPT_STATE (rank 0, when due)")
+    band(1.6, "4. Finish")
+    msg(c, w, 0.9, "DONE")
+    fig.savefig(OUT / "job_sequence.png", dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+# ---------------------------------------------------------------- F6
+def f6():
+    """Threads and event loops of the coordinator and a worker."""
+    fig, ax = plt.subplots(figsize=(8, 5.6))
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 7.0)
+    ax.axis("off")
+    ax.add_patch(Rectangle((0.1, 3.75), 9.8, 3.15, fc="#F6F9FC", ec=BLUE, lw=1.5))
+    ax.text(0.3, 6.6, "Coordinator process", fontsize=12, fontweight="bold", color=BLUE, va="center")
+    box(ax, 0.35, 4.0, 4.0, 2.25,
+        "Event-loop thread (asyncio)\n\nall connections\nheartbeat monitor\ntimers, message routing",
+        fs=10.5)
+    box(ax, 5.95, 4.0, 3.7, 2.25,
+        "Executor threads\n\npickle the job\nbuild and step the\noptimizer (PS)\ntorch.save / load",
+        fc=LORANGE, ec=ORANGE, fs=10.5)
+    arrow(ax, (4.4, 5.55), (5.9, 5.55), color=ORANGE)
+    ax.text(5.15, 5.65, "submit", ha="center", va="bottom", fontsize=10)
+    arrow(ax, (5.9, 4.7), (4.4, 4.7), color=ORANGE)
+    ax.text(5.15, 4.6, "result", ha="center", va="top", fontsize=10)
+    ax.add_patch(Rectangle((0.1, 0.1), 9.8, 3.15, fc="#F5FAF5", ec=GREEN, lw=1.5))
+    ax.text(0.3, 2.95, "Worker process", fontsize=12, fontweight="bold", color=GREEN, va="center")
+    box(ax, 0.35, 0.35, 4.0, 2.25,
+        "Main thread (training)\n\nload batch\nforward / backward\noptimizer step (ring)",
+        fc=LGREEN, ec=GREEN, fs=10.5)
+    box(ax, 5.95, 0.35, 3.7, 2.25,
+        "AsyncRunner thread\n(own asyncio loop)\n\ncontrol connection\nheartbeats\nring send / receive",
+        fc=LGREEN, ec=GREEN, fs=10.5)
+    arrow(ax, (4.4, 1.9), (5.9, 1.9), color=GREEN)
+    ax.text(5.15, 2.0, "run(coro)", ha="center", va="bottom", fontsize=10)
+    arrow(ax, (5.9, 1.05), (4.4, 1.05), color=GREEN)
+    ax.text(5.15, 0.95, "result", ha="center", va="top", fontsize=10)
+    arrow(ax, (7.8, 2.65), (3.0, 3.95), color=GREY, style="<|-|>")
+    ax.text(5.6, 3.45, "TCP control connection", fontsize=10, ha="center", va="center",
+            bbox=dict(fc="white", ec="none", pad=1.5))
+    fig.savefig(OUT / "thread_model.png", dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+# ---------------------------------------------------------------- F7
+def f7():
+    """Illustrative timeline: sync PS (barrier) against async PS (no barrier)."""
+    fast, slow, xch, end = 1.0, 4.0, 0.25, 8.6
+    fig, axes = plt.subplots(2, 1, figsize=(8, 5.2), sharex=True)
+    names = ["Worker 0", "Worker 1", "Worker 2 (slow)"]
+
+    def bar(ax, row, x, width, fc, ec, hatch=None):
+        ax.add_patch(Rectangle((x, row - 0.32), width, 0.64, fc=fc, ec=ec, lw=1, hatch=hatch))
+
+    ax = axes[0]
+    ax.set_title("Synchronous PS: every step waits at a barrier", fontsize=11, loc="left")
+    t = 0.0
+    while t + slow + xch <= end:
+        for row in range(3):
+            d = slow if row == 2 else fast
+            bar(ax, row, t, d, LBLUE, BLUE)
+            if d < slow:
+                bar(ax, row, t + d, slow - d, "white", "#999999", hatch="///")
+            bar(ax, row, t + slow, xch, LORANGE, ORANGE)
+        t += slow + xch
+        ax.axvline(t, color="#B00020", lw=1.2, ls="--")
+    ax = axes[1]
+    ax.set_title("Asynchronous PS: push, receive new parameters, continue", fontsize=11, loc="left")
+    for row in range(3):
+        d = slow if row == 2 else fast
+        t = 0.0
+        while t + d + xch <= end:
+            bar(ax, row, t, d, LBLUE, BLUE)
+            bar(ax, row, t + d, xch, LORANGE, ORANGE)
+            t += d + xch
+    ax.annotate("6 updates were applied meanwhile:\nstaleness 6 > 4, push dropped",
+                xy=(slow + xch / 2, 2.0), xytext=(4.6, 0.85), fontsize=9.5, color="#B00020",
+                arrowprops=dict(arrowstyle="->", color="#B00020"),
+                bbox=dict(fc="white", ec="#B00020", boxstyle="round,pad=0.25"), zorder=5)
+    for ax in axes:
+        ax.set_xlim(0, end)
+        ax.set_ylim(2.6, -0.6)
+        ax.set_yticks(range(3), names, fontsize=10)
+        ax.set_xticks([])
+        ax.spines[["top", "right"]].set_visible(False)
+    axes[1].set_xlabel("time (schematic, not measured)", fontsize=10)
+    handles = [Rectangle((0, 0), 1, 1, fc=LBLUE, ec=BLUE), Rectangle((0, 0), 1, 1, fc=LORANGE, ec=ORANGE),
+               Rectangle((0, 0), 1, 1, fc="white", ec="#999999", hatch="///")]
+    fig.legend(handles, ["compute", "push + new parameters", "idle at barrier"], loc="lower center",
+               ncol=3, frameon=False, fontsize=10, bbox_to_anchor=(0.55, -0.04))
+    fig.tight_layout()
+    fig.savefig(OUT / "sync_vs_async.png", dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
 if __name__ == "__main__":
-    f1(); f2(); f3(); f4()
+    f1(); f2(); f3(); f4(); f5(); f6(); f7()
     print("wrote", sorted(p.name for p in OUT.glob("*.png")))
